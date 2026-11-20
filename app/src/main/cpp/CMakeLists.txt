@@ -1,0 +1,5 @@
+cmake_minimum_required(VERSION 3.22.1)
+project(jarvis_native)
+add_library(jarvis_native SHARED jarvis.cpp)
+find_library(log-lib log)
+target_link_libraries(jarvis_native ${log-lib})
