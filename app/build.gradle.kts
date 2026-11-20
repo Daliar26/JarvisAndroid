@@ -16,7 +16,6 @@ android {
         externalNativeBuild { cmake { cppFlags += "-std=c++17" } }
     }
     buildFeatures { compose = true }
-    composeOptions { kotlinCompilerExtensionVersion = "2.0.21" }
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17
