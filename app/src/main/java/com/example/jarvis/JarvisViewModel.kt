@@ -141,13 +141,13 @@ class JarvisViewModel(context: Context) : ViewModel() {
         addMessage(Role.ASSISTANT, "История очищена.")
     }
 
-    fun changeSpeakReplies(enabled: Boolean) {
+    fun setSpeakReplies(enabled: Boolean) {
         speakReplies = enabled
         prefs.speakReplies = enabled
         if (!enabled) speaker.stop()
     }
 
-    fun changeSpeechRate(rate: Float) {
+    fun setSpeechRate(rate: Float) {
         speechRate = rate.coerceIn(0.5f, 1.5f)
         prefs.speechRate = speechRate
     }
