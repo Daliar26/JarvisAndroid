@@ -200,10 +200,10 @@ private fun SettingsDialog(
             Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                     Text("Озвучивать ответы", Modifier.weight(1f))
-                    Switch(checked = vm.speakReplies, onCheckedChange = vm::setSpeakReplies)
+                    Switch(checked = vm.speakReplies, onCheckedChange = vm::changeSpeakReplies)
                 }
                 Text("Скорость речи: ${"%.1f".format(vm.speechRate)}x")
-                Slider(value = vm.speechRate, onValueChange = vm::setSpeechRate, valueRange = 0.5f..1.5f)
+                Slider(value = vm.speechRate, onValueChange = vm::changeSpeechRate, valueRange = 0.5f..1.5f)
                 Text(
                     "Озвучивание — системный TextToSpeech. Распознавание речи использует сервис, " +
                         "установленный в системе; он может работать через интернет.",
