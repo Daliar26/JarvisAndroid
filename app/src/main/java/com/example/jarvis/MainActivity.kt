@@ -1,56 +1,95 @@
 package com.example.jarvis
 
+import android.content.ActivityNotFoundException
+import android.content.Intent
 import android.os.Bundle
+import android.speech.RecognizerIntent
 import androidx.activity.ComponentActivity
+import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
-import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.text.BasicTextField
-import androidx.compose.material3.*
-import androidx.compose.runtime.*
-import androidx.compose.ui.Modifier
-import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
+import androidx.activity.enableEdgeToEdge
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.activity.viewModels
+import androidx.compose.runtime.LaunchedEffect
+import androidx.lifecycle.ViewModel
+import androidx.lifecycle.ViewModelProvider
+import com.example.jarvis.engine.Effect
+import com.example.jarvis.tools.AndroidActions
+import com.example.jarvis.ui.JarvisScreen
+import com.example.jarvis.ui.JarvisTheme
 
 class MainActivity : ComponentActivity() {
-    private val engine by lazy { LocalEngine() }
+
+    private val vm: JarvisViewModel by viewModels {
+        object : ViewModelProvider.Factory {
+            @Suppress("UNCHECKED_CAST")
+            override fun <T : ViewModel> create(modelClass: Class<T>): T =
+                JarvisViewModel(applicationContext) as T
+        }
+    }
+
+    /** Системный распознаватель через Intent: не требует RECORD_AUDIO, не даёт гарантий офлайн-работы. */
+    private val speechLauncher = registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
+        val heard = result.data?.getStringArrayListExtra(RecognizerIntent.EXTRA_RESULTS)?.firstOrNull()
+        if (result.resultCode == RESULT_OK && !heard.isNullOrBlank()) {
+            vm.send(heard)
+        } else if (result.resultCode != RESULT_CANCELED) {
+            vm.addSystemNote("Речь не распознана. Попробуйте ещё раз.")
+        }
+    }
+
+    private val filePicker = registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri != null) vm.importFile(uri)
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        val background = android.graphics.Color.parseColor("#07131F")
+        enableEdgeToEdge(
+            statusBarStyle = SystemBarStyle.dark(background),
+            navigationBarStyle = SystemBarStyle.dark(background),
+        )
         setContent {
-            MaterialTheme {
-                var input by remember { mutableStateOf("") }
-                val messages = remember { mutableStateListOf("Jarvis: Система запущена.") }
-                Column(Modifier.fillMaxSize().padding(16.dp)) {
-                    Text("JARVIS", fontSize = 30.sp)
-                    Spacer(Modifier.height(12.dp))
-                    LazyColumn(Modifier.weight(1f).fillMaxWidth()) {
-                        items(messages) { Text(it, Modifier.padding(vertical = 8.dp)) }
-                    }
-                    Row(Modifier.fillMaxWidth()) {
-                        BasicTextField(
-                            value = input,
-                            onValueChange = { input = it },
-                            modifier = Modifier.weight(1f).padding(12.dp),
-                            decorationBox = { inner ->
-                                if (input.isEmpty()) Text("Введите команду...")
-                                inner()
-                            }
-                        )
-                        Button(onClick = {
-                            val command = input.trim()
-                            if (command.isNotEmpty()) {
-                                messages.add("Вы: $command")
-                                messages.add("Jarvis: " + runCatching {
-                                    engine.reply(command)
-                                }.getOrElse { "Ошибка движка: ${it.message}" })
-                                input = ""
-                            }
-                        }) { Text("Отправить") }
-                    }
+            JarvisTheme {
+                LaunchedEffect(Unit) {
+                    for (effect in vm.effects) handleEffect(effect)
                 }
+                JarvisScreen(
+                    vm = vm,
+                    onVoice = ::startVoice,
+                    onAttach = ::pickFile,
+                )
             }
         }
+    }
+
+    private fun handleEffect(effect: Effect) {
+        when (effect) {
+            is Effect.OpenSettings ->
+                if (!AndroidActions.openSettings(this, effect.target)) {
+                    vm.addSystemNote("Этот экран настроек недоступен на устройстве.")
+                }
+            is Effect.SetTimer ->
+                if (!AndroidActions.setTimer(this, effect.minutes, effect.label)) {
+                    vm.addSystemNote("Приложение часов не найдено.")
+                }
+            Effect.PickFile -> pickFile()
+        }
+    }
+
+    private fun startVoice() {
+        val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH)
+            .putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
+            .putExtra(RecognizerIntent.EXTRA_LANGUAGE, "ru-RU")
+            .putExtra(RecognizerIntent.EXTRA_PROMPT, "Говорите")
+        try {
+            speechLauncher.launch(intent)
+        } catch (e: ActivityNotFoundException) {
+            vm.addSystemNote("Распознавание речи не найдено. Установите сервис распознавания речи в настройках.")
+        }
+    }
+
+    private fun pickFile() {
+        filePicker.launch(arrayOf("text/*", "application/json"))
     }
 }
