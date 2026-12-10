@@ -4,13 +4,14 @@ import com.example.jarvis.data.ChatMessage
 import com.example.jarvis.data.MAX_MESSAGES
 import com.example.jarvis.data.MAX_NOTES
 import com.example.jarvis.data.Note
+import com.example.jarvis.data.NoteKind
 import com.example.jarvis.data.Role
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
 
 /**
- * Локальное хранение истории и заметок в JSON (org.json входит в Android SDK, без зависимостей).
+ * Локальное хранение истории и памяти в JSON (org.json входит в Android SDK, без зависимостей).
  * Вызывается только с одного фонового потока, поэтому синхронизация не нужна.
  */
 class ChatStore(dir: File) {
@@ -28,12 +29,22 @@ class ChatStore(dir: File) {
         }
 
     fun loadNotes(): List<Note> =
-        readArray(notesFile) { o -> Note(o.getLong("id"), o.getString("text"), o.getLong("time")) }
-            .takeLast(MAX_NOTES)
+        readArray(notesFile) { o ->
+            Note(
+                o.getLong("id"),
+                o.getString("text"),
+                o.getLong("time"),
+                NoteKind.valueOf(o.optString("kind", NoteKind.NOTE.name)),
+            )
+        }.takeLast(MAX_NOTES)
 
     fun saveNotes(notes: List<Note>) =
         writeArray(notesFile, notes.takeLast(MAX_NOTES)) { n ->
-            JSONObject().put("id", n.id).put("text", n.text).put("time", n.time)
+            JSONObject()
+                .put("id", n.id)
+                .put("text", n.text)
+                .put("time", n.time)
+                .put("kind", n.kind.name)
         }
 
     /** Повреждённые элементы пропускаются; нечитаемый файл откладывается в .broken, чтобы не потерять его молча. */
@@ -41,7 +52,7 @@ class ChatStore(dir: File) {
         if (!file.exists()) return emptyList()
         return try {
             val array = JSONArray(file.readText())
-            buildList {
+            buildList<T> {
                 for (i in 0 until array.length()) {
                     runCatching { parse(array.getJSONObject(i)) }.onSuccess { add(it) }
                 }

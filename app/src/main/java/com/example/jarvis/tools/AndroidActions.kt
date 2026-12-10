@@ -7,6 +7,7 @@ import android.net.Uri
 import android.provider.AlarmClock
 import android.provider.OpenableColumns
 import android.provider.Settings
+import com.example.jarvis.engine.AppEntry
 import com.example.jarvis.engine.SettingsTarget
 import java.io.InputStream
 
@@ -30,6 +31,31 @@ object AndroidActions {
             .putExtra(AlarmClock.EXTRA_MESSAGE, label)
             .putExtra(AlarmClock.EXTRA_SKIP_UI, false)
         return start(context, intent)
+    }
+
+    /** Напоминание создаётся как будильник на время; подтверждение остаётся за приложением часов. */
+    fun setAlarm(context: Context, hour: Int, minute: Int, label: String): Boolean {
+        val intent = Intent(AlarmClock.ACTION_SET_ALARM)
+            .putExtra(AlarmClock.EXTRA_HOUR, hour)
+            .putExtra(AlarmClock.EXTRA_MINUTES, minute)
+            .putExtra(AlarmClock.EXTRA_MESSAGE, label)
+            .putExtra(AlarmClock.EXTRA_SKIP_UI, false)
+        return start(context, intent)
+    }
+
+    fun openApp(context: Context, packageName: String): Boolean {
+        val intent = context.packageManager.getLaunchIntentForPackage(packageName) ?: return false
+        return start(context, intent)
+    }
+
+    /** Приложения с лаунчер-иконкой. Нужен блок <queries> в манифесте, иначе Android 11+ их не покажет. */
+    fun installedApps(context: Context): List<AppEntry> {
+        val pm = context.packageManager
+        val launcher = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
+        return pm.queryIntentActivities(launcher, 0)
+            .map { AppEntry(it.loadLabel(pm).toString(), it.activityInfo.packageName) }
+            .distinctBy { it.packageName }
+            .sortedBy { it.label.lowercase() }
     }
 
     fun displayName(context: Context, uri: Uri): String =

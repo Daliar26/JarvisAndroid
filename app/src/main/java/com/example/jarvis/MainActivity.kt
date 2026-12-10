@@ -73,6 +73,14 @@ class MainActivity : ComponentActivity() {
                 if (!AndroidActions.setTimer(this, effect.minutes, effect.label)) {
                     vm.addSystemNote("Приложение часов не найдено.")
                 }
+            is Effect.SetAlarm ->
+                if (!AndroidActions.setAlarm(this, effect.hour, effect.minute, effect.label)) {
+                    vm.addSystemNote("Приложение часов не найдено.")
+                }
+            is Effect.OpenApp ->
+                if (!AndroidActions.openApp(this, effect.packageName)) {
+                    vm.addSystemNote("Не удалось открыть «${effect.label}».")
+                }
             Effect.PickFile -> pickFile()
         }
     }

@@ -1,5 +1,6 @@
 package com.example.jarvis.engine
 
+import com.example.jarvis.data.NoteKind
 import java.time.LocalDateTime
 import java.time.format.DateTimeFormatter
 import java.util.Locale
@@ -12,17 +13,34 @@ sealed interface Command {
     data object Date : Command
     data class Timer(val minutes: Int) : Command
     data class SaveNote(val text: String) : Command
+    data class SavePreference(val text: String) : Command
     data object ListNotes : Command
+    data object ListPreferences : Command
+    data class Search(val query: String) : Command
+    data object Repeat : Command
     data object PickFile : Command
     data class OpenSettings(val target: SettingsTarget) : Command
+    data class OpenApp(val query: String) : Command
+    data class ReminderAt(val hour: Int, val minute: Int, val text: String) : Command
+    data class ReminderIn(val minutes: Int, val text: String) : Command
     data class Unknown(val text: String) : Command
 }
 
 private const val MAX_TIMER_MINUTES = 1440
+private const val MAX_SEARCH_RESULTS = 10
 
 private val timerMinutes = Regex("(\\d+)\\s*мин")
 private val timerHours = Regex("(\\d+)\\s*час")
+private val clockTime = Regex("(\\d{1,2})[:.](\\d{2})")
+private val inMinutes = Regex("через\\s+(\\d+)\\s*мин[а-я]*")
+private val leadingIn = Regex("^\\s*в\\s+")
+
+private val preferencePrefixes = listOf("запомни предпочтение", "предпочтение")
 private val notePrefixes = listOf("запомни", "запиши заметку", "заметка", "запиши ")
+private val searchPrefixes = listOf("найди", "поиск", "ищи")
+private val repeatPhrases = setOf("повтори", "повтори ответ", "еще раз", "повтори еще раз", "что ты сказал")
+private val deviceWords = listOf("блютуз", "bluetooth", "wi-fi", "wifi", "вай-фай", "вайфай")
+
 private val timeFormat = DateTimeFormatter.ofPattern("HH:mm")
 private val dateFormat = DateTimeFormatter.ofPattern("d MMMM yyyy, EEEE", Locale.forLanguageTag("ru"))
 
@@ -31,8 +49,12 @@ private const val HELP_TEXT =
         "• привет, кто ты\n" +
         "• который час, какое сегодня число\n" +
         "• таймер на 5 минут (подтверждается в приложении часов)\n" +
-        "• запомни: текст — сохранить заметку\n" +
-        "• покажи заметки\n" +
+        "• напомни в 18:30 купить хлеб, напомни через 10 минут чайник\n" +
+        "• запомни: текст — заметка; запомни предпочтение: текст — предпочтение\n" +
+        "• покажи заметки, мои предпочтения\n" +
+        "• найди слово — поиск по заметкам, предпочтениям и истории\n" +
+        "• повтори — повторить последний ответ\n" +
+        "• открой telegram — открыть установленное приложение\n" +
         "• открой настройки (звука, bluetooth, wi-fi)\n" +
         "• открой файл — показать начало текстового файла\n" +
         "Свободный диалог пока недоступен: языковая модель не подключена."
@@ -41,21 +63,41 @@ private const val UNKNOWN_TEXT =
     "Я пока не понимаю эту команду. Напишите «помощь», чтобы увидеть список команд. " +
         "Языковая модель не подключена, поэтому свободный диалог недоступен."
 
+private fun normalize(s: String): String = s.lowercase().replace('ё', 'е')
+
+private fun bodyAfter(original: String, prefix: String): String =
+    original.substring(prefix.length).trimStart(' ', ':', ',', '-').trim()
+
 /** Разбирает текст в команду. Чистая функция без Android-зависимостей. */
 fun parse(raw: String): Command {
     val original = raw.trim()
-    val text = original.lowercase().replace('ё', 'е')
+    val text = normalize(original)
     if (text.isEmpty()) return Command.Unknown(original)
 
-    val prefix = notePrefixes.firstOrNull { original.startsWith(it, ignoreCase = true) }
-    if (prefix != null) {
-        val body = original.substring(prefix.length).trimStart(' ', ':', ',', '-').trim()
+    preferencePrefixes.firstOrNull { original.startsWith(it, ignoreCase = true) }?.let { prefix ->
+        val body = bodyAfter(original, prefix)
+        return if (body.isEmpty()) Command.Unknown(original) else Command.SavePreference(body)
+    }
+    notePrefixes.firstOrNull { original.startsWith(it, ignoreCase = true) }?.let { prefix ->
+        val body = bodyAfter(original, prefix)
         return if (body.isEmpty()) Command.Unknown(original) else Command.SaveNote(body)
+    }
+    searchPrefixes.firstOrNull { original.startsWith(it, ignoreCase = true) }?.let { prefix ->
+        val body = bodyAfter(original, prefix)
+        return if (body.isEmpty()) Command.Unknown(original) else Command.Search(body)
+    }
+    if (original.startsWith("напомни", ignoreCase = true)) {
+        return parseReminder(original.substring("напомни".length), original)
     }
 
     return when {
         text.contains("покажи заметки") || text.contains("мои заметки") || text.contains("список заметок") ->
             Command.ListNotes
+
+        text.contains("мои предпочтения") || text.contains("покажи предпочтения") ||
+            text.contains("список предпочтений") -> Command.ListPreferences
+
+        text in repeatPhrases -> Command.Repeat
 
         "таймер" in text -> {
             val minutes = timerHours.find(text)?.groupValues?.get(1)?.toIntOrNull()?.times(60)
@@ -74,14 +116,11 @@ fun parse(raw: String): Command {
         (text.contains("открой") || text.contains("выбери") || text.contains("прочитай")) &&
             text.contains("файл") -> Command.PickFile
 
-        text.contains("открой") || text.contains("настройк") -> when {
-            text.contains("блютуз") || text.contains("bluetooth") -> Command.OpenSettings(SettingsTarget.BLUETOOTH)
-            text.contains("wi-fi") || text.contains("wifi") || text.contains("вай-фай") ||
-                text.contains("вайфай") -> Command.OpenSettings(SettingsTarget.WIFI)
-            text.contains("звук") -> Command.OpenSettings(SettingsTarget.SOUND)
-            text.contains("настройк") -> Command.OpenSettings(SettingsTarget.GENERAL)
-            else -> Command.Unknown(original)
-        }
+        text.contains("настройк") || (text.contains("открой") && deviceWords.any { text.contains(it) }) ->
+            Command.OpenSettings(settingsTarget(text))
+
+        original.startsWith("открой ", ignoreCase = true) && original.substring(7).isNotBlank() ->
+            Command.OpenApp(original.substring(7).trim())
 
         text.contains("который час") || text.contains("сколько времени") || text.contains("время") ->
             Command.Time
@@ -93,6 +132,63 @@ fun parse(raw: String): Command {
     }
 }
 
+private fun settingsTarget(text: String): SettingsTarget = when {
+    text.contains("блютуз") || text.contains("bluetooth") -> SettingsTarget.BLUETOOTH
+    text.contains("wi-fi") || text.contains("wifi") || text.contains("вай-фай") || text.contains("вайфай") ->
+        SettingsTarget.WIFI
+    text.contains("звук") -> SettingsTarget.SOUND
+    else -> SettingsTarget.GENERAL
+}
+
+/** rest — текст после слова «напомни». Время выделяется из текста, остальное становится описанием. */
+private fun parseReminder(rest: String, original: String): Command {
+    val lower = normalize(rest)
+    val relative = inMinutes.find(lower)
+    if (relative != null) {
+        val minutes = relative.groupValues[1].toIntOrNull() ?: return Command.Unknown(original)
+        val body = cleanReminderText(rest.removeRange(relative.range))
+        return if (body.isEmpty()) Command.Unknown(original) else Command.ReminderIn(minutes, body)
+    }
+    val absolute = clockTime.find(lower) ?: return Command.Unknown(original)
+    val hour = absolute.groupValues[1].toIntOrNull() ?: return Command.Unknown(original)
+    val minute = absolute.groupValues[2].toIntOrNull() ?: return Command.Unknown(original)
+    val body = cleanReminderText(rest.removeRange(absolute.range))
+    return if (body.isEmpty()) Command.Unknown(original) else Command.ReminderAt(hour, minute, body)
+}
+
+private fun cleanReminderText(s: String): String =
+    s.replace(leadingIn, "").trim(' ', ',', ':', '-')
+
+/** Ищет приложение: точное совпадение названия, затем начало, затем вхождение. */
+fun findApp(query: String, apps: List<AppEntry>): AppEntry? {
+    val q = normalize(query.trim())
+    if (q.isEmpty()) return null
+    val labeled = apps.map { normalize(it.label) to it }
+    return labeled.firstOrNull { it.first == q }?.second
+        ?: labeled.firstOrNull { it.first.startsWith(q) }?.second
+        ?: labeled.firstOrNull { it.first.contains(q) }?.second
+}
+
+private fun search(query: String, context: EngineContext): Reply {
+    val q = normalize(query)
+    val hits = buildList<String> {
+        context.notes.filter { normalize(it).contains(q) }.forEach { add("Заметка: $it") }
+        context.preferences.filter { normalize(it).contains(q) }.forEach { add("Предпочтение: $it") }
+        context.history
+            .filter { normalize(it.text).contains(q) }
+            .forEach { add((if (it.fromUser) "Вы: " else "Jarvis: ") + it.text) }
+    }.take(MAX_SEARCH_RESULTS)
+    return Reply(
+        if (hits.isEmpty()) "Ничего не найдено по запросу «$query»."
+        else "Найдено:\n" + hits.joinToString("\n")
+    )
+}
+
+private fun numbered(title: String, items: List<String>, empty: String): Reply = Reply(
+    if (items.isEmpty()) empty
+    else "$title\n" + items.mapIndexed { i, item -> "${i + 1}. $item" }.joinToString("\n")
+)
+
 /** Формирует ответ на команду. Не обращается к сети и файлам. */
 fun answer(command: Command, context: EngineContext): Reply = when (command) {
     Command.Greeting -> Reply("Здравствуйте. Я Jarvis. Чем могу помочь?")
@@ -103,6 +199,7 @@ fun answer(command: Command, context: EngineContext): Reply = when (command) {
     Command.Help -> Reply(HELP_TEXT)
     Command.Time -> Reply("Сейчас ${context.now.format(timeFormat)}.")
     Command.Date -> Reply("Сегодня ${context.now.format(dateFormat)}.")
+
     is Command.Timer ->
         if (command.minutes in 1..MAX_TIMER_MINUTES) {
             Reply(
@@ -112,16 +209,54 @@ fun answer(command: Command, context: EngineContext): Reply = when (command) {
         } else {
             Reply("Укажите время таймера от 1 до $MAX_TIMER_MINUTES минут.")
         }
-    is Command.SaveNote -> Reply("Заметка сохранена.", noteToSave = command.text)
-    Command.ListNotes -> Reply(
-        if (context.notes.isEmpty()) {
-            "Заметок пока нет."
-        } else {
-            "Заметки:\n" + context.notes.mapIndexed { i, note -> "${i + 1}. $note" }.joinToString("\n")
-        }
+
+    is Command.SaveNote -> Reply("Заметка сохранена.", noteToSave = NewNote(command.text, NoteKind.NOTE))
+    is Command.SavePreference -> Reply(
+        "Предпочтение сохранено.",
+        noteToSave = NewNote(command.text, NoteKind.PREFERENCE),
     )
+    Command.ListNotes -> numbered("Заметки:", context.notes, "Заметок пока нет.")
+    Command.ListPreferences -> numbered("Предпочтения:", context.preferences, "Предпочтений пока нет.")
+    is Command.Search -> search(command.query, context)
+    Command.Repeat -> context.history.lastOrNull { !it.fromUser }?.let { Reply(it.text) }
+        ?: Reply("Пока нечего повторять.")
+
     Command.PickFile -> Reply("Выберите текстовый файл, я покажу его начало.", Effect.PickFile)
     is Command.OpenSettings -> Reply("Открываю настройки.", Effect.OpenSettings(command.target))
+
+    is Command.OpenApp -> {
+        val app = findApp(command.query, context.apps)
+        if (app == null) {
+            Reply("Приложение «${command.query}» не найдено среди установленных.")
+        } else {
+            Reply("Открываю ${app.label}.", Effect.OpenApp(app.packageName, app.label))
+        }
+    }
+
+    is Command.ReminderAt ->
+        if (command.hour in 0..23 && command.minute in 0..59) {
+            val time = "%02d:%02d".format(command.hour, command.minute)
+            Reply(
+                "Ставлю напоминание на $time: ${command.text}. Подтвердите его в приложении часов.",
+                Effect.SetAlarm(command.hour, command.minute, command.text),
+            )
+        } else {
+            Reply("Проверьте время: часы от 0 до 23, минуты от 0 до 59.")
+        }
+
+    is Command.ReminderIn ->
+        if (command.minutes in 1..MAX_TIMER_MINUTES) {
+            val target = context.now.plusMinutes(command.minutes.toLong())
+            val time = "%02d:%02d".format(target.hour, target.minute)
+            Reply(
+                "Ставлю напоминание на $time (через ${command.minutes} мин): ${command.text}. " +
+                    "Подтвердите его в приложении часов.",
+                Effect.SetAlarm(target.hour, target.minute, command.text),
+            )
+        } else {
+            Reply("Укажите время напоминания от 1 до $MAX_TIMER_MINUTES минут.")
+        }
+
     is Command.Unknown -> Reply(UNKNOWN_TEXT)
 }
 
