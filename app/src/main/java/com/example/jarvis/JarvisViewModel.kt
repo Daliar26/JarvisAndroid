@@ -18,6 +18,7 @@ import com.example.jarvis.data.Role
 import com.example.jarvis.data.formatMemoryExport
 import com.example.jarvis.engine.AiEngine
 import com.example.jarvis.engine.AppEntry
+import com.example.jarvis.engine.Command
 import com.example.jarvis.engine.DeviceStatus
 import com.example.jarvis.engine.Effect
 import com.example.jarvis.engine.EngineContext
@@ -25,6 +26,13 @@ import com.example.jarvis.engine.HistoryItem
 import com.example.jarvis.engine.NewNote
 import com.example.jarvis.engine.Reply
 import com.example.jarvis.engine.RuleEngine
+import com.example.jarvis.engine.parse
+import com.example.jarvis.llm.ChatPrompt
+import com.example.jarvis.llm.GenParams
+import com.example.jarvis.llm.LlamaNative
+import com.example.jarvis.llm.LocalModel
+import com.example.jarvis.model.RamVerdict
+import com.example.jarvis.model.checkRam
 import com.example.jarvis.model.modelSizeHint
 import com.example.jarvis.settings.Prefs
 import com.example.jarvis.storage.ChatStore
@@ -40,6 +48,8 @@ import java.time.LocalDateTime
 import java.util.concurrent.Executors
 
 private const val MAX_PREVIEW_CHARS = 1500
+private const val PLACEHOLDER = "…"
+private const val SYSTEM_PROMPT = "Ты — Jarvis, локальный помощник на телефоне. Отвечай по-русски, коротко и по делу."
 
 class JarvisViewModel(context: Context) : ViewModel() {
     private val appContext = context.applicationContext
@@ -47,6 +57,7 @@ class JarvisViewModel(context: Context) : ViewModel() {
     private val prefs = Prefs(appContext)
     private val engine: AiEngine = RuleEngine()
     private val modelDir = File(appContext.filesDir, "models")
+    private val llm = LocalModel()
     /** Один поток записи: порядок сохранений сохраняется, поздний снимок не перезаписывается ранним. */
     private val writer = Executors.newSingleThreadExecutor()
 
@@ -56,6 +67,8 @@ class JarvisViewModel(context: Context) : ViewModel() {
     val notes = mutableStateListOf<Note>()
     var busy by mutableStateOf(false)
         private set
+    var generating by mutableStateOf(false)
+        private set
     var speaking by mutableStateOf(false)
         private set
     var voiceStatus by mutableStateOf<String?>(null)
@@ -64,7 +77,17 @@ class JarvisViewModel(context: Context) : ViewModel() {
         private set
     var speechRate by mutableFloatStateOf(prefs.speechRate)
         private set
+    var temperature by mutableFloatStateOf(prefs.temperature)
+        private set
+    var maxTokens by mutableStateOf(prefs.maxTokens)
+        private set
+    var contextSize by mutableStateOf(prefs.contextSize)
+        private set
+    /** Состояние файла модели: импортирована или нет, размер. */
     var modelState by mutableStateOf("не импортирована")
+        private set
+    /** Состояние в памяти: не загружена, загружается, готова, ошибка. */
+    var modelStatus by mutableStateOf("не загружена")
         private set
 
     /** Эффекты для Activity: настройки, таймер, будильник, приложения, уведомления, экспорт, выбор файла. */
@@ -107,6 +130,11 @@ class JarvisViewModel(context: Context) : ViewModel() {
         // Контекст собирается до добавления текущего запроса, чтобы поиск и повтор не видели его самого.
         val context = buildContext()
         addMessage(Role.USER, text)
+        // Команды всегда идут в встроенный движок. Всё, что он не понял, отдаётся модели, если она импортирована.
+        if (parse(text) is Command.Unknown && prefs.modelFileName != null) {
+            answerWithModel(text, context)
+            return
+        }
         busy = true
         viewModelScope.launch {
             val reply: Reply = try {
@@ -122,6 +150,87 @@ class JarvisViewModel(context: Context) : ViewModel() {
             if (speakReplies) speaker.speak(reply.text, speechRate)
             busy = false
         }
+    }
+
+    /** Ответ модели: сообщение-заглушка заполняется по мере генерации. */
+    private fun answerWithModel(text: String, context: EngineContext) {
+        busy = true
+        generating = true
+        val placeholderId = nextId()
+        messages.add(ChatMessage(placeholderId, Role.ASSISTANT, PLACEHOLDER, System.currentTimeMillis()))
+        viewModelScope.launch {
+            var reason: Int? = null
+            try {
+                ensureModelLoaded()
+                val prompt = ChatPrompt.build(
+                    systemPrompt(context.preferences),
+                    context.history,
+                    text,
+                    maxChars = promptBudgetChars(),
+                )
+                val params = GenParams(
+                    maxTokens = prefs.maxTokens,
+                    temperature = prefs.temperature,
+                    topP = 0.9f,
+                    seed = (System.nanoTime() and 0x7fffffffL).toInt(),
+                )
+                reason = llm.generate(prompt, params) { chunk ->
+                    viewModelScope.launch(Dispatchers.Main) { appendToMessage(placeholderId, chunk) }
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                val message = e.message ?: e.javaClass.simpleName
+                setMessageText(placeholderId, "Не удалось получить ответ модели: $message")
+                modelStatus = "ошибка: $message"
+            }
+            finishMessage(placeholderId, reason)
+            generating = false
+            busy = false
+            persistMessages()
+        }
+    }
+
+    /** Загружает модель, если она ещё не в памяти. Проверяет свободную RAM до загрузки. */
+    private suspend fun ensureModelLoaded() {
+        if (llm.isLoaded) return
+        val name = prefs.modelFileName ?: error("модель не импортирована")
+        val file = File(modelDir, name)
+        if (!file.exists()) error("файл модели не найден, импортируйте его заново")
+        val available = withContext(Dispatchers.IO) { AndroidActions.availableRamBytes(appContext) }
+        val verdict = checkRam(file.length(), available)
+        if (verdict is RamVerdict.NotEnough) {
+            error("не хватает памяти: нужно около ${verdict.needMb} МБ, свободно ${verdict.availMb} МБ")
+        }
+        modelStatus = "загружается…"
+        llm.load(file, prefs.contextSize, prefs.threads)
+        modelStatus = "загружена"
+    }
+
+    /** Ручная загрузка из окна «Модели». */
+    fun loadModelNow() {
+        if (busy) return
+        busy = true
+        viewModelScope.launch {
+            try {
+                ensureModelLoaded()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                modelStatus = "ошибка: ${e.message ?: e.javaClass.simpleName}"
+            }
+            busy = false
+        }
+    }
+
+    fun unloadModel() {
+        if (generating) return
+        llm.close()
+        modelStatus = "не загружена"
+    }
+
+    fun stopGeneration() {
+        llm.cancel()
     }
 
     fun importFile(uri: Uri) {
@@ -142,15 +251,16 @@ class JarvisViewModel(context: Context) : ViewModel() {
         }
     }
 
-    /** Импорт GGUF: проверка заголовка и копирование в каталог приложения. Инференс не запускается. */
+    /** Импорт GGUF: проверка заголовка и копирование в каталог приложения. Загрузка в память — отдельным шагом. */
     fun importModel(uri: Uri) {
         busy = true
         viewModelScope.launch {
             val result = withContext(Dispatchers.IO) { AndroidActions.importGguf(appContext, uri, modelDir) }
             result
                 .onSuccess { file ->
+                    unloadModel()
                     prefs.modelFileName = file.name
-                    addMessage(Role.SYSTEM, "Модель импортирована: ${file.name}. Инференс пока не подключён.")
+                    addMessage(Role.SYSTEM, "Модель импортирована: ${file.name}. Она загрузится при первом вопросе.")
                 }
                 .onFailure { addMessage(Role.SYSTEM, "Не удалось импортировать модель: ${it.message}") }
             modelState = modelStateText()
@@ -159,6 +269,8 @@ class JarvisViewModel(context: Context) : ViewModel() {
     }
 
     fun deleteModel() {
+        if (generating) return
+        unloadModel()
         prefs.modelFileName?.let { File(modelDir, it).delete() }
         prefs.modelFileName = null
         modelState = modelStateText()
@@ -213,7 +325,36 @@ class JarvisViewModel(context: Context) : ViewModel() {
         prefs.speechRate = speechRate
     }
 
+    fun changeTemperature(value: Float) {
+        temperature = value.coerceIn(0f, 1.5f)
+        prefs.temperature = temperature
+    }
+
+    fun changeMaxTokens(value: Int) {
+        maxTokens = value.coerceIn(32, 1024)
+        prefs.maxTokens = maxTokens
+    }
+
+    /** Размер контекста задаётся при загрузке, поэтому меняем его только с выгрузкой модели. */
+    fun changeContextSize(value: Int) {
+        if (generating) return
+        contextSize = value.coerceIn(512, 4096)
+        prefs.contextSize = contextSize
+        unloadModel()
+    }
+
     fun stopSpeaking() = speaker.stop()
+
+    private fun systemPrompt(preferences: List<String>): String = buildString {
+        append(SYSTEM_PROMPT)
+        if (preferences.isNotEmpty()) {
+            append("\nУчитывай предпочтения пользователя: ")
+            append(preferences.joinToString("; "))
+        }
+    }
+
+    /** Примерный бюджет символов для промпта: контекст минус ответ, около двух символов на токен. */
+    private fun promptBudgetChars(): Int = ((prefs.contextSize - prefs.maxTokens) * 2).coerceAtLeast(256)
 
     private fun modelStateText(): String {
         val name = prefs.modelFileName ?: return "не импортирована"
@@ -222,7 +363,7 @@ class JarvisViewModel(context: Context) : ViewModel() {
             prefs.modelFileName = null
             return "не импортирована (файл удалён)"
         }
-        return "$name. ${modelSizeHint(file.length())} Инференс не подключён."
+        return "$name. ${modelSizeHint(file.length())}"
     }
 
     private fun buildContext(): EngineContext = EngineContext(
@@ -241,9 +382,34 @@ class JarvisViewModel(context: Context) : ViewModel() {
             batteryPercent = AndroidActions.batteryPercent(appContext),
             notesCount = notes.count { it.kind == NoteKind.NOTE },
             preferencesCount = notes.count { it.kind == NoteKind.PREFERENCE },
-            modelState = modelState,
+            modelState = "$modelState; в памяти: $modelStatus",
         ),
     )
+
+    private fun appendToMessage(id: Long, chunk: String) {
+        val i = messages.indexOfFirst { it.id == id }
+        if (i < 0) return
+        val old = messages[i]
+        val base = if (old.text == PLACEHOLDER) "" else old.text
+        messages[i] = old.copy(text = base + chunk)
+    }
+
+    private fun setMessageText(id: Long, text: String) {
+        val i = messages.indexOfFirst { it.id == id }
+        if (i >= 0) messages[i] = messages[i].copy(text = text)
+    }
+
+    private fun finishMessage(id: Long, reason: Int?) {
+        val i = messages.indexOfFirst { it.id == id }
+        if (i < 0) return
+        val old = messages[i]
+        val text = when {
+            old.text == PLACEHOLDER -> "(пустой ответ)"
+            reason == LlamaNative.REASON_CANCELLED -> old.text + " [остановлено]"
+            else -> old.text
+        }
+        messages[i] = old.copy(text = text)
+    }
 
     private fun addMessage(role: Role, text: String) {
         messages.add(ChatMessage(nextId(), role, text, System.currentTimeMillis()))
@@ -273,6 +439,8 @@ class JarvisViewModel(context: Context) : ViewModel() {
     }
 
     override fun onCleared() {
+        llm.cancel()
+        llm.close()
         speaker.shutdown()
         writer.shutdown()
         effects.close()

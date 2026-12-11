@@ -1,5 +1,6 @@
 package com.example.jarvis.tools
 
+import android.app.ActivityManager
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
@@ -83,6 +84,14 @@ object AndroidActions {
         true
     } catch (e: SecurityException) {
         false
+    }
+
+    /** Доступная системе оперативная память в байтах. */
+    fun availableRamBytes(context: Context): Long {
+        val manager = context.getSystemService(Context.ACTIVITY_SERVICE) as ActivityManager
+        val info = ActivityManager.MemoryInfo()
+        manager.getMemoryInfo(info)
+        return info.availMem
     }
 
     /** Заряд батареи в процентах или null. Sticky-броадкаст, получатель не нужен. */

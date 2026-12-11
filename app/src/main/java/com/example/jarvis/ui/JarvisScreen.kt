@@ -143,6 +143,9 @@ fun JarvisScreen(vm: JarvisViewModel, actions: ScreenActions) {
         ) {
             OutlinedButton(onClick = actions.onVoice, enabled = !vm.busy) { Text("Голос") }
             OutlinedButton(onClick = actions.onAttach, enabled = !vm.busy) { Text("Файл") }
+            if (vm.generating) {
+                OutlinedButton(onClick = vm::stopGeneration) { Text("Стоп") }
+            }
             Spacer(Modifier.weight(1f))
             Button(onClick = { submit() }, enabled = input.isNotBlank() && !vm.busy) { Text("Отправить") }
         }
@@ -277,19 +280,33 @@ private fun ModelDialog(vm: JarvisViewModel, onImport: () -> Unit, onDismiss: ()
         title = { Text("Модели") },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text("Состояние: ${vm.modelState}")
+                Text("Файл: ${vm.modelState}", style = MaterialTheme.typography.bodySmall)
+                Text("В памяти: ${vm.modelStatus}", style = MaterialTheme.typography.bodySmall)
                 Text(
-                    "Выберите файл в формате GGUF. Заголовок проверяется, файл копируется в приложение. " +
-                        "Ответы на свободный текст пока даёт встроенный движок команд.",
+                    "Выберите GGUF-файл (квантованная модель, например Q4). Заголовок проверяется, " +
+                        "файл копируется в приложение. Загрузка в память — при первом вопросе или кнопкой ниже, " +
+                        "перед загрузкой проверяется свободная RAM.",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
                 OutlinedButton(onClick = onImport, enabled = !vm.busy, modifier = Modifier.fillMaxWidth()) {
                     Text("Импортировать GGUF-файл")
                 }
-                OutlinedButton(onClick = vm::deleteModel, modifier = Modifier.fillMaxWidth()) {
-                    Text("Удалить модель")
-                }
+                OutlinedButton(
+                    onClick = vm::loadModelNow,
+                    enabled = !vm.busy && !vm.generating,
+                    modifier = Modifier.fillMaxWidth(),
+                ) { Text("Загрузить в память") }
+                OutlinedButton(
+                    onClick = vm::unloadModel,
+                    enabled = !vm.generating,
+                    modifier = Modifier.fillMaxWidth(),
+                ) { Text("Выгрузить из памяти") }
+                OutlinedButton(
+                    onClick = vm::deleteModel,
+                    enabled = !vm.generating,
+                    modifier = Modifier.fillMaxWidth(),
+                ) { Text("Удалить модель") }
             }
         },
         confirmButton = { TextButton(onClick = onDismiss) { Text("Закрыть") } },
@@ -332,16 +349,37 @@ private fun SettingsDialog(
         onDismissRequest = onDismiss,
         title = { Text("Настройки") },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            Column(
+                Modifier.heightIn(max = 460.dp).verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                     Text("Озвучивать ответы", Modifier.weight(1f))
                     Switch(checked = vm.speakReplies, onCheckedChange = vm::changeSpeakReplies)
                 }
                 Text("Скорость речи: ${"%.1f".format(vm.speechRate)}x")
                 Slider(value = vm.speechRate, onValueChange = vm::changeSpeechRate, valueRange = 0.5f..1.5f)
+
+                Text("Модель", style = MaterialTheme.typography.labelLarge)
+                Text("Температура: ${"%.1f".format(vm.temperature)} (0 — без случайности)")
+                Slider(value = vm.temperature, onValueChange = vm::changeTemperature, valueRange = 0f..1.5f)
+                Text("Длина ответа: ${vm.maxTokens} токенов")
+                Slider(
+                    value = vm.maxTokens.toFloat(),
+                    onValueChange = { vm.changeMaxTokens(it.toInt()) },
+                    valueRange = 32f..1024f,
+                )
+                Text("Контекст: ${vm.contextSize} токенов (применяется при загрузке)")
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    listOf(1024, 2048).forEach { size ->
+                        OutlinedButton(
+                            onClick = { vm.changeContextSize(size) },
+                            enabled = !vm.generating && vm.contextSize != size,
+                        ) { Text("$size") }
+                    }
+                }
                 Text(
-                    "Озвучивание — системный TextToSpeech. Распознавание речи использует сервис, " +
-                        "установленный в системе; он может работать через интернет.",
+                    "Распознавание речи использует сервис, установленный в системе; он может работать через интернет.",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
