@@ -23,6 +23,11 @@ sealed interface Command {
     data class OpenApp(val query: String) : Command
     data class ReminderAt(val hour: Int, val minute: Int, val text: String) : Command
     data class ReminderIn(val minutes: Int, val text: String) : Command
+    data class Notify(val text: String) : Command
+    data object ExportNotes : Command
+    data object DeviceStatus : Command
+    data object ShowModel : Command
+    data object ShowTools : Command
     data class Unknown(val text: String) : Command
 }
 
@@ -38,7 +43,10 @@ private val leadingIn = Regex("^\\s*в\\s+")
 private val preferencePrefixes = listOf("запомни предпочтение", "предпочтение")
 private val notePrefixes = listOf("запомни", "запиши заметку", "заметка", "запиши ")
 private val searchPrefixes = listOf("найди", "поиск", "ищи")
+private val notifyPrefixes = listOf("уведомление")
 private val repeatPhrases = setOf("повтори", "повтори ответ", "еще раз", "повтори еще раз", "что ты сказал")
+private val modelPhrases = setOf("модель", "модели", "покажи модель", "статус модели")
+private val toolsPhrases = setOf("инструменты", "покажи инструменты", "список инструментов")
 private val deviceWords = listOf("блютуз", "bluetooth", "wi-fi", "wifi", "вай-фай", "вайфай")
 
 private val timeFormat = DateTimeFormatter.ofPattern("HH:mm")
@@ -54,6 +62,10 @@ private const val HELP_TEXT =
         "• покажи заметки, мои предпочтения\n" +
         "• найди слово — поиск по заметкам, предпочтениям и истории\n" +
         "• повтори — повторить последний ответ\n" +
+        "• уведомление: текст — показать уведомление\n" +
+        "• экспортируй память — сохранить заметки в файл\n" +
+        "• состояние — заряд, число записей, модель\n" +
+        "• инструменты — список возможностей и их статус\n" +
         "• открой telegram — открыть установленное приложение\n" +
         "• открой настройки (звука, bluetooth, wi-fi)\n" +
         "• открой файл — показать начало текстового файла\n" +
@@ -78,6 +90,10 @@ fun parse(raw: String): Command {
         val body = bodyAfter(original, prefix)
         return if (body.isEmpty()) Command.Unknown(original) else Command.SavePreference(body)
     }
+    notifyPrefixes.firstOrNull { original.startsWith(it, ignoreCase = true) }?.let { prefix ->
+        val body = bodyAfter(original, prefix)
+        return if (body.isEmpty()) Command.Unknown(original) else Command.Notify(body)
+    }
     notePrefixes.firstOrNull { original.startsWith(it, ignoreCase = true) }?.let { prefix ->
         val body = bodyAfter(original, prefix)
         return if (body.isEmpty()) Command.Unknown(original) else Command.SaveNote(body)
@@ -98,6 +114,14 @@ fun parse(raw: String): Command {
             text.contains("список предпочтений") -> Command.ListPreferences
 
         text in repeatPhrases -> Command.Repeat
+
+        text.startsWith("экспорт") || text.startsWith("сохрани заметки") -> Command.ExportNotes
+
+        text == "состояние" || text == "статус" || text.startsWith("состояние ") -> Command.DeviceStatus
+
+        text in modelPhrases -> Command.ShowModel
+
+        text in toolsPhrases -> Command.ShowTools
 
         "таймер" in text -> {
             val minutes = timerHours.find(text)?.groupValues?.get(1)?.toIntOrNull()?.times(60)
@@ -257,8 +281,28 @@ fun answer(command: Command, context: EngineContext): Reply = when (command) {
             Reply("Укажите время напоминания от 1 до $MAX_TIMER_MINUTES минут.")
         }
 
+    Command.ExportNotes ->
+        if (context.notes.isEmpty() && context.preferences.isEmpty()) {
+            Reply("Памяти пока нет, экспортировать нечего.")
+        } else {
+            Reply("Выберите, куда сохранить файл с памятью.", Effect.ExportNotes)
+        }
+    is Command.Notify -> Reply("Показываю уведомление.", Effect.Notify(command.text))
+    Command.DeviceStatus -> Reply(statusText(context.status))
+    Command.ShowModel -> Reply(
+        "Модель: ${context.status.modelState}. Импорт и проверка GGUF-файла — в окне «Модели». " +
+            "Инференс пока не подключён, ответы дают встроенные команды."
+    )
+    Command.ShowTools -> Reply("Инструменты и их статус:\n" + renderTools())
     is Command.Unknown -> Reply(UNKNOWN_TEXT)
 }
+
+private fun statusText(status: DeviceStatus): String = listOf(
+    "Заряд: " + (status.batteryPercent?.let { "$it%" } ?: "неизвестно"),
+    "Заметок: ${status.notesCount}",
+    "Предпочтений: ${status.preferencesCount}",
+    "Модель: ${status.modelState}",
+).joinToString("\n")
 
 /** Встроенный движок команд. Честно не является языковой моделью. */
 class RuleEngine : AiEngine {

@@ -1,18 +1,28 @@
 package com.example.jarvis.tools
 
+import android.app.ActivityManager
+import android.app.Notification
+import android.app.NotificationChannel
+import android.app.NotificationManager
 import android.content.ActivityNotFoundException
 import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
 import android.net.Uri
+import android.os.BatteryManager
 import android.provider.AlarmClock
 import android.provider.OpenableColumns
 import android.provider.Settings
 import com.example.jarvis.engine.AppEntry
 import com.example.jarvis.engine.SettingsTarget
+import com.example.jarvis.model.isGgufHeader
+import java.io.File
 import java.io.InputStream
 
-/** Только официальные Intent и SAF. Никаких скрытых действий и обхода разрешений. */
+/** Только официальные Intent, SAF и системные API. Никаких скрытых действий и обхода разрешений. */
 object AndroidActions {
+
+    private const val CHANNEL_ID = "jarvis_alerts"
 
     fun openSettings(context: Context, target: SettingsTarget): Boolean {
         val action = when (target) {
@@ -56,6 +66,73 @@ object AndroidActions {
             .map { AppEntry(it.loadLabel(pm).toString(), it.activityInfo.packageName) }
             .distinctBy { it.packageName }
             .sortedBy { it.label.lowercase() }
+    }
+
+    /** Уведомление на устройстве. Вызывать только после выдачи POST_NOTIFICATIONS на Android 13+. */
+    fun notify(context: Context, text: String): Boolean = try {
+        val manager = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+        manager.createNotificationChannel(
+            NotificationChannel(CHANNEL_ID, "Jarvis", NotificationManager.IMPORTANCE_DEFAULT)
+        )
+        val notification = Notification.Builder(context, CHANNEL_ID)
+            .setContentTitle("Jarvis")
+            .setContentText(text)
+            .setSmallIcon(android.R.drawable.ic_dialog_info)
+            .setAutoCancel(true)
+            .build()
+        manager.notify(System.currentTimeMillis().toInt(), notification)
+        true
+    } catch (e: SecurityException) {
+        false
+    }
+
+    /** Доступная системе оперативная память в байтах. */
+    fun availableRamBytes(context: Context): Long {
+        val manager = context.getSystemService(Context.ACTIVITY_SERVICE) as ActivityManager
+        val info = ActivityManager.MemoryInfo()
+        manager.getMemoryInfo(info)
+        return info.availMem
+    }
+
+    /** Заряд батареи в процентах или null. Sticky-броадкаст, получатель не нужен. */
+    fun batteryPercent(context: Context): Int? {
+        val intent = context.registerReceiver(null, IntentFilter(Intent.ACTION_BATTERY_CHANGED)) ?: return null
+        val level = intent.getIntExtra(BatteryManager.EXTRA_LEVEL, -1)
+        val scale = intent.getIntExtra(BatteryManager.EXTRA_SCALE, -1)
+        return if (level >= 0 && scale > 0) level * 100 / scale else null
+    }
+
+    /** Запись текста в файл, который пользователь выбрал через системное окно сохранения. */
+    fun writeText(context: Context, uri: Uri, text: String): Result<Unit> = runCatching {
+        val out = context.contentResolver.openOutputStream(uri) ?: error("файл недоступен для записи")
+        out.use { it.write(text.toByteArray(Charsets.UTF_8)) }
+    }
+
+    /**
+     * Копирует выбранный GGUF-файл в каталог приложения. Заголовок проверяется до копирования всего файла.
+     * Сама модель не загружается в память: инференс пока не подключён.
+     */
+    fun importGguf(context: Context, uri: Uri, dir: File): Result<File> = runCatching {
+        val input = context.contentResolver.openInputStream(uri) ?: error("файл недоступен")
+        input.use { ins ->
+            val (header, got) = readUpTo(ins, 4)
+            require(got == 4 && isGgufHeader(header)) { "это не файл GGUF" }
+            dir.mkdirs()
+            val name = displayName(context, uri).replace(Regex("[^A-Za-z0-9._-]"), "_").ifBlank { "model.gguf" }
+            val target = File(dir, name)
+            val tmp = File(dir, "$name.part")
+            try {
+                tmp.outputStream().use { out ->
+                    out.write(header, 0, got)
+                    ins.copyTo(out)
+                }
+                if (!tmp.renameTo(target)) error("не удалось сохранить файл")
+            } catch (e: Exception) {
+                tmp.delete()
+                throw e
+            }
+            target
+        }
     }
 
     fun displayName(context: Context, uri: Uri): String =

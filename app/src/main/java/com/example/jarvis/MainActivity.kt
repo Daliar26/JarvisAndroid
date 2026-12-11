@@ -1,7 +1,10 @@
 package com.example.jarvis
 
+import android.Manifest
 import android.content.ActivityNotFoundException
 import android.content.Intent
+import android.content.pm.PackageManager
+import android.os.Build
 import android.os.Bundle
 import android.speech.RecognizerIntent
 import androidx.activity.ComponentActivity
@@ -17,6 +20,7 @@ import com.example.jarvis.engine.Effect
 import com.example.jarvis.tools.AndroidActions
 import com.example.jarvis.ui.JarvisScreen
 import com.example.jarvis.ui.JarvisTheme
+import com.example.jarvis.ui.ScreenActions
 
 class MainActivity : ComponentActivity() {
 
@@ -27,6 +31,9 @@ class MainActivity : ComponentActivity() {
                 JarvisViewModel(applicationContext) as T
         }
     }
+
+    private var pendingExport: String = ""
+    private var pendingNotification: String? = null
 
     /** Системный распознаватель через Intent: не требует RECORD_AUDIO, не даёт гарантий офлайн-работы. */
     private val speechLauncher = registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
@@ -40,6 +47,25 @@ class MainActivity : ComponentActivity() {
 
     private val filePicker = registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) vm.importFile(uri)
+    }
+
+    private val modelPicker = registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri != null) vm.importModel(uri)
+    }
+
+    private val exportSaver = registerForActivityResult(ActivityResultContracts.CreateDocument("text/plain")) { uri ->
+        if (uri != null) vm.writeExport(uri, pendingExport)
+    }
+
+    private val notificationPermission = registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+        val text = pendingNotification
+        pendingNotification = null
+        if (text == null) return@registerForActivityResult
+        if (granted) {
+            postNotification(text)
+        } else {
+            vm.addSystemNote("Уведомления запрещены. Разрешите их в настройках приложения.")
+        }
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -56,8 +82,12 @@ class MainActivity : ComponentActivity() {
                 }
                 JarvisScreen(
                     vm = vm,
-                    onVoice = ::startVoice,
-                    onAttach = ::pickFile,
+                    actions = ScreenActions(
+                        onVoice = ::startVoice,
+                        onAttach = ::pickFile,
+                        onImportModel = { modelPicker.launch(arrayOf("*/*")) },
+                        onExport = ::prepareExport,
+                    ),
                 )
             }
         }
@@ -81,7 +111,35 @@ class MainActivity : ComponentActivity() {
                 if (!AndroidActions.openApp(this, effect.packageName)) {
                     vm.addSystemNote("Не удалось открыть «${effect.label}».")
                 }
+            is Effect.Notify -> showNotification(effect.text)
+            Effect.ExportNotes -> prepareExport()
             Effect.PickFile -> pickFile()
+        }
+    }
+
+    private fun showNotification(text: String) {
+        val needsPermission = Build.VERSION.SDK_INT >= 33 &&
+            checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
+        if (needsPermission) {
+            pendingNotification = text
+            notificationPermission.launch(Manifest.permission.POST_NOTIFICATIONS)
+        } else {
+            postNotification(text)
+        }
+    }
+
+    private fun postNotification(text: String) {
+        if (!AndroidActions.notify(this, text)) {
+            vm.addSystemNote("Не удалось показать уведомление.")
+        }
+    }
+
+    private fun prepareExport() {
+        pendingExport = vm.memoryExportText()
+        if (pendingExport.isEmpty()) {
+            vm.addSystemNote("Памяти пока нет, экспортировать нечего.")
+        } else {
+            exportSaver.launch("jarvis-memory.txt")
         }
     }
 
