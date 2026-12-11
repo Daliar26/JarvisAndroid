@@ -302,6 +302,9 @@ private fun ModelDialog(vm: JarvisViewModel, onImport: () -> Unit, onDismiss: ()
                     enabled = !vm.generating,
                     modifier = Modifier.fillMaxWidth(),
                 ) { Text("Выгрузить из памяти") }
+                OutlinedButton(onClick = vm::resetBusy, modifier = Modifier.fillMaxWidth()) {
+                    Text("Сбросить зависшее состояние")
+                }
                 OutlinedButton(
                     onClick = vm::deleteModel,
                     enabled = !vm.generating,

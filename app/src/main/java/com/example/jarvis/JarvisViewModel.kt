@@ -144,11 +144,14 @@ class JarvisViewModel(context: Context) : ViewModel() {
             } catch (e: Exception) {
                 Reply("Ошибка движка: ${e.message ?: e.javaClass.simpleName}")
             }
-            reply.noteToSave?.let { addNote(it) }
-            addMessage(Role.ASSISTANT, reply.text)
-            reply.effect?.let { effects.send(it) }
-            if (speakReplies) speaker.speak(reply.text, speechRate)
-            busy = false
+            try {
+                reply.noteToSave?.let { addNote(it) }
+                addMessage(Role.ASSISTANT, reply.text)
+                reply.effect?.let { effects.send(it) }
+                if (speakReplies) speaker.speak(reply.text, speechRate)
+            } finally {
+                busy = false
+            }
         }
     }
 
@@ -179,15 +182,16 @@ class JarvisViewModel(context: Context) : ViewModel() {
                 }
             } catch (e: CancellationException) {
                 throw e
-            } catch (e: Exception) {
+            } catch (e: Throwable) {
                 val message = e.message ?: e.javaClass.simpleName
                 setMessageText(placeholderId, "Не удалось получить ответ модели: $message")
                 modelStatus = "ошибка: $message"
+            } finally {
+                finishMessage(placeholderId, reason)
+                generating = false
+                busy = false
+                persistMessages()
             }
-            finishMessage(placeholderId, reason)
-            generating = false
-            busy = false
-            persistMessages()
         }
     }
 
@@ -216,10 +220,11 @@ class JarvisViewModel(context: Context) : ViewModel() {
                 ensureModelLoaded()
             } catch (e: CancellationException) {
                 throw e
-            } catch (e: Exception) {
+            } catch (e: Throwable) {
                 modelStatus = "ошибка: ${e.message ?: e.javaClass.simpleName}"
+            } finally {
+                busy = false
             }
-            busy = false
         }
     }
 
@@ -231,6 +236,12 @@ class JarvisViewModel(context: Context) : ViewModel() {
 
     fun stopGeneration() {
         llm.cancel()
+    }
+
+    /** Сбрасывает зависший флаг занятости. Идущую генерацию сначала останавливает. */
+    fun resetBusy() {
+        if (generating) llm.cancel()
+        busy = false
     }
 
     fun importFile(uri: Uri) {
