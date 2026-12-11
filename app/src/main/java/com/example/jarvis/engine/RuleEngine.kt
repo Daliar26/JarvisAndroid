@@ -69,11 +69,11 @@ private const val HELP_TEXT =
         "• открой telegram — открыть установленное приложение\n" +
         "• открой настройки (звука, bluetooth, wi-fi)\n" +
         "• открой файл — показать начало текстового файла\n" +
-        "Свободный диалог пока недоступен: языковая модель не подключена."
+        "Свободный диалог: импортируйте модель в «Меню → Модели»."
 
 private const val UNKNOWN_TEXT =
     "Я пока не понимаю эту команду. Напишите «помощь», чтобы увидеть список команд. " +
-        "Языковая модель не подключена, поэтому свободный диалог недоступен."
+        "Для свободного диалога импортируйте модель в «Меню → Модели»."
 
 private fun normalize(s: String): String = s.lowercase().replace('ё', 'е')
 
@@ -217,7 +217,7 @@ private fun numbered(title: String, items: List<String>, empty: String): Reply =
 fun answer(command: Command, context: EngineContext): Reply = when (command) {
     Command.Greeting -> Reply("Здравствуйте. Я Jarvis. Чем могу помочь?")
     Command.Identity -> Reply(
-        "Я Jarvis, помощник для Android. Языковая модель пока не подключена, " +
+        "Я Jarvis, помощник для Android. Для свободного диалога импортируйте модель в «Меню → Модели». " +
             "поэтому отвечаю по встроенным командам."
     )
     Command.Help -> Reply(HELP_TEXT)
@@ -291,7 +291,7 @@ fun answer(command: Command, context: EngineContext): Reply = when (command) {
     Command.DeviceStatus -> Reply(statusText(context.status))
     Command.ShowModel -> Reply(
         "Модель: ${context.status.modelState}. Импорт и проверка GGUF-файла — в окне «Модели». " +
-            "Инференс пока не подключён, ответы дают встроенные команды."
+            "Ответы на свободный текст дают импортированная модель, а команды — встроенный разбор."
     )
     Command.ShowTools -> Reply("Инструменты и их статус:\n" + renderTools())
     is Command.Unknown -> Reply(UNKNOWN_TEXT)
@@ -306,7 +306,7 @@ private fun statusText(status: DeviceStatus): String = listOf(
 
 /** Встроенный движок команд. Честно не является языковой моделью. */
 class RuleEngine : AiEngine {
-    override val name: String = "Встроенные команды (LLM не подключена)"
+    override val name: String = "Встроенные команды"
 
     override suspend fun respond(input: String, context: EngineContext): Reply =
         answer(parse(input), context)

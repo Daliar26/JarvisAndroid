@@ -63,7 +63,9 @@ class JarvisViewModel(context: Context) : ViewModel() {
     /** Один поток записи: порядок сохранений сохраняется, поздний снимок не перезаписывается ранним. */
     private val writer = Executors.newSingleThreadExecutor()
 
-    val engineName: String = engine.name
+    /** Название режима для шапки: встроенные команды или модель с её состоянием. */
+    val engineName: String
+        get() = if (prefs.modelFileName != null) "Модель: $modelStatus" else engine.name
     val messages = mutableStateListOf<ChatMessage>()
     /** Память: заметки и предпочтения (вид задаётся полем kind). */
     val notes = mutableStateListOf<Note>()

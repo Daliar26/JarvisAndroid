@@ -93,7 +93,11 @@ fun JarvisScreen(vm: JarvisViewModel, actions: ScreenActions) {
             Column(Modifier.weight(1f)) {
                 Text("JARVIS", style = MaterialTheme.typography.headlineMedium, color = MaterialTheme.colorScheme.primary)
                 Text(
-                    if (vm.speaking) "${vm.engineName} · говорю…" else vm.engineName,
+                    when {
+                        vm.generating -> "${vm.engineName} · отвечаю…"
+                        vm.speaking -> "${vm.engineName} · говорю…"
+                        else -> vm.engineName
+                    },
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )

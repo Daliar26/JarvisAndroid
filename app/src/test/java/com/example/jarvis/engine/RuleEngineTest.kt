@@ -55,7 +55,7 @@ class RuleEngineTest {
     fun unknownInputIsHonestAboutMissingModel() {
         val reply = answer(parse("расскажи анекдот"), ctx())
         assertTrue(reply.text.contains("помощь"))
-        assertTrue(reply.text.contains("Языковая модель не подключена"))
+        assertTrue(reply.text.contains("импортируйте модель"))
         assertNull(reply.effect)
     }
 

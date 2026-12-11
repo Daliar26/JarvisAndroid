@@ -110,7 +110,7 @@ object AndroidActions {
 
     /**
      * Копирует выбранный GGUF-файл в каталог приложения. Заголовок проверяется до копирования всего файла.
-     * Сама модель не загружается в память: инференс пока не подключён.
+     * Загрузка модели в память выполняется отдельно, см. LocalModel.
      */
     fun importGguf(context: Context, uri: Uri, dir: File): Result<File> = runCatching {
         val input = context.contentResolver.openInputStream(uri) ?: error("файл недоступен")
