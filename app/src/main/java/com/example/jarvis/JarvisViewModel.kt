@@ -13,10 +13,14 @@ import com.example.jarvis.data.ChatMessage
 import com.example.jarvis.data.MAX_MESSAGES
 import com.example.jarvis.data.MAX_NOTES
 import com.example.jarvis.data.Note
+import com.example.jarvis.data.NoteKind
 import com.example.jarvis.data.Role
 import com.example.jarvis.engine.AiEngine
+import com.example.jarvis.engine.AppEntry
 import com.example.jarvis.engine.Effect
 import com.example.jarvis.engine.EngineContext
+import com.example.jarvis.engine.HistoryItem
+import com.example.jarvis.engine.NewNote
 import com.example.jarvis.engine.Reply
 import com.example.jarvis.engine.RuleEngine
 import com.example.jarvis.settings.Prefs
@@ -43,6 +47,7 @@ class JarvisViewModel(context: Context) : ViewModel() {
 
     val engineName: String = engine.name
     val messages = mutableStateListOf<ChatMessage>()
+    /** Память: заметки и предпочтения (вид задаётся полем kind). */
     val notes = mutableStateListOf<Note>()
     var busy by mutableStateOf(false)
         private set
@@ -55,10 +60,11 @@ class JarvisViewModel(context: Context) : ViewModel() {
     var speechRate by mutableFloatStateOf(prefs.speechRate)
         private set
 
-    /** Эффекты для Activity: открыть настройки, таймер, выбор файла. */
+    /** Эффекты для Activity: настройки, таймер, будильник, приложения, выбор файла. */
     val effects = Channel<Effect>(Channel.BUFFERED)
 
     private var lastId = 0L
+    private var apps: List<AppEntry> = emptyList()
     private val speaker = Speaker(
         appContext,
         onStatus = { voiceStatus = it },
@@ -66,14 +72,19 @@ class JarvisViewModel(context: Context) : ViewModel() {
     )
 
     init {
-        // Загрузка с диска вне главного потока; ввод заблокирован флагом busy до её завершения.
+        // Загрузка с диска и список приложений вне главного потока; ввод заблокирован флагом busy.
         busy = true
         viewModelScope.launch {
-            val (loadedMessages, loadedNotes) = withContext(Dispatchers.IO) {
-                store.loadMessages() to store.loadNotes()
+            val (loadedMessages, loadedNotes, loadedApps) = withContext(Dispatchers.IO) {
+                Triple(
+                    store.loadMessages(),
+                    store.loadNotes(),
+                    runCatching { AndroidActions.installedApps(appContext) }.getOrDefault(emptyList()),
+                )
             }
             messages.addAll(loadedMessages)
             notes.addAll(loadedNotes)
+            apps = loadedApps
             lastId = maxOf(messages.maxOfOrNull { it.id } ?: 0L, notes.maxOfOrNull { it.id } ?: 0L)
             if (messages.isEmpty()) {
                 addMessage(Role.ASSISTANT, "Система запущена. Режим: $engineName. Напишите «помощь».")
@@ -85,14 +96,13 @@ class JarvisViewModel(context: Context) : ViewModel() {
     fun send(raw: String) {
         val text = raw.trim()
         if (text.isEmpty() || busy) return
+        // Контекст собирается до добавления текущего запроса, чтобы поиск и повтор не видели его самого.
+        val context = buildContext()
         addMessage(Role.USER, text)
         busy = true
-        val notesSnapshot = notes.map { it.text }
         viewModelScope.launch {
             val reply: Reply = try {
-                withContext(Dispatchers.Default) {
-                    engine.respond(text, EngineContext(LocalDateTime.now(), notesSnapshot))
-                }
+                withContext(Dispatchers.Default) { engine.respond(text, context) }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -126,6 +136,11 @@ class JarvisViewModel(context: Context) : ViewModel() {
 
     fun addSystemNote(text: String) = addMessage(Role.SYSTEM, text)
 
+    fun deleteMessage(id: Long) {
+        messages.removeAll { it.id == id }
+        persistMessages()
+    }
+
     fun deleteNote(id: Long) {
         notes.removeAll { it.id == id }
         persistNotes()
@@ -141,18 +156,32 @@ class JarvisViewModel(context: Context) : ViewModel() {
         addMessage(Role.ASSISTANT, "История очищена.")
     }
 
-    fun setSpeakReplies(enabled: Boolean) {
+    fun changeSpeakReplies(enabled: Boolean) {
         speakReplies = enabled
         prefs.speakReplies = enabled
         if (!enabled) speaker.stop()
     }
 
-    fun setSpeechRate(rate: Float) {
+    fun changeSpeechRate(rate: Float) {
         speechRate = rate.coerceIn(0.5f, 1.5f)
         prefs.speechRate = speechRate
     }
 
     fun stopSpeaking() = speaker.stop()
+
+    private fun buildContext(): EngineContext = EngineContext(
+        now = LocalDateTime.now(),
+        notes = notes.filter { it.kind == NoteKind.NOTE }.map { it.text },
+        preferences = notes.filter { it.kind == NoteKind.PREFERENCE }.map { it.text },
+        history = messages.mapNotNull { m ->
+            when (m.role) {
+                Role.USER -> HistoryItem(true, m.text)
+                Role.ASSISTANT -> HistoryItem(false, m.text)
+                Role.SYSTEM -> null
+            }
+        },
+        apps = apps,
+    )
 
     private fun addMessage(role: Role, text: String) {
         messages.add(ChatMessage(nextId(), role, text, System.currentTimeMillis()))
@@ -160,8 +189,8 @@ class JarvisViewModel(context: Context) : ViewModel() {
         persistMessages()
     }
 
-    private fun addNote(text: String) {
-        notes.add(Note(nextId(), text, System.currentTimeMillis()))
+    private fun addNote(note: NewNote) {
+        notes.add(Note(nextId(), note.text, System.currentTimeMillis(), note.kind))
         while (notes.size > MAX_NOTES) notes.removeAt(0)
         persistNotes()
     }

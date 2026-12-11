@@ -1,25 +1,40 @@
 package com.example.jarvis.engine
 
+import com.example.jarvis.data.NoteKind
 import java.time.LocalDateTime
 
 /** Действие, которое движок просит выполнить Android-слой. Сам движок ничего не исполняет. */
 sealed interface Effect {
     data class OpenSettings(val target: SettingsTarget) : Effect
     data class SetTimer(val minutes: Int, val label: String) : Effect
+    data class SetAlarm(val hour: Int, val minute: Int, val label: String) : Effect
+    data class OpenApp(val packageName: String, val label: String) : Effect
     data object PickFile : Effect
 }
 
 enum class SettingsTarget { GENERAL, SOUND, BLUETOOTH, WIFI }
 
+data class NewNote(val text: String, val kind: NoteKind = NoteKind.NOTE)
+
 data class Reply(
     val text: String,
     val effect: Effect? = null,
-    val noteToSave: String? = null,
+    val noteToSave: NewNote? = null,
 )
 
+/** Установленное приложение с лаунчер-иконкой. */
+data class AppEntry(val label: String, val packageName: String)
+
+/** Сообщение истории: fromUser = true для пользователя, false для ассистента. */
+data class HistoryItem(val fromUser: Boolean, val text: String)
+
+/** Всё, что движок может использовать для ответа. Собирается в ViewModel до добавления текущего запроса. */
 data class EngineContext(
     val now: LocalDateTime,
     val notes: List<String>,
+    val preferences: List<String>,
+    val history: List<HistoryItem>,
+    val apps: List<AppEntry>,
 )
 
 /** Точка подключения движка. Локальную LLM можно добавить как ещё одну реализацию. */

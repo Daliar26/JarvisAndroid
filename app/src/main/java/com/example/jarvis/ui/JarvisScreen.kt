@@ -1,11 +1,13 @@
 package com.example.jarvis.ui
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
@@ -13,7 +15,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsPadding
-import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
@@ -37,6 +38,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -46,14 +48,17 @@ import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.unit.dp
 import com.example.jarvis.JarvisViewModel
 import com.example.jarvis.data.ChatMessage
+import com.example.jarvis.data.Note
+import com.example.jarvis.data.NoteKind
 import com.example.jarvis.data.Role
 
 @Composable
 fun JarvisScreen(vm: JarvisViewModel, onVoice: () -> Unit, onAttach: () -> Unit) {
     var input by rememberSaveable { mutableStateOf("") }
     var showSettings by rememberSaveable { mutableStateOf(false) }
-    var showNotes by rememberSaveable { mutableStateOf(false) }
+    var showMemory by rememberSaveable { mutableStateOf(false) }
     var confirm by rememberSaveable { mutableStateOf<String?>(null) }
+    var selected by remember { mutableStateOf<ChatMessage?>(null) }
     val listState = rememberLazyListState()
 
     fun submit() {
@@ -84,7 +89,7 @@ fun JarvisScreen(vm: JarvisViewModel, onVoice: () -> Unit, onAttach: () -> Unit)
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
             }
-            TextButton(onClick = { showNotes = true }) { Text("Заметки") }
+            TextButton(onClick = { showMemory = true }) { Text("Память") }
             TextButton(onClick = { showSettings = true }) { Text("Настройки") }
         }
 
@@ -106,7 +111,9 @@ fun JarvisScreen(vm: JarvisViewModel, onVoice: () -> Unit, onAttach: () -> Unit)
             verticalArrangement = Arrangement.spacedBy(8.dp),
             contentPadding = PaddingValues(vertical = 12.dp),
         ) {
-            items(vm.messages, key = { it.id }) { message -> MessageBubble(message) }
+            items(vm.messages, key = { it.id }) { message ->
+                MessageBubble(message, onClick = { selected = it })
+            }
         }
 
         if (vm.speaking) {
@@ -134,6 +141,20 @@ fun JarvisScreen(vm: JarvisViewModel, onVoice: () -> Unit, onAttach: () -> Unit)
         }
     }
 
+    selected?.let { message ->
+        AlertDialog(
+            onDismissRequest = { selected = null },
+            title = { Text("Удалить сообщение?") },
+            text = { Text(message.text.take(160)) },
+            confirmButton = {
+                TextButton(onClick = {
+                    vm.deleteMessage(message.id)
+                    selected = null
+                }) { Text("Удалить") }
+            },
+            dismissButton = { TextButton(onClick = { selected = null }) { Text("Отмена") } },
+        )
+    }
     if (showSettings) {
         SettingsDialog(
             vm = vm,
@@ -142,8 +163,8 @@ fun JarvisScreen(vm: JarvisViewModel, onVoice: () -> Unit, onAttach: () -> Unit)
             onClearNotes = { confirm = "notes" },
         )
     }
-    if (showNotes) {
-        NotesDialog(vm = vm, onDismiss = { showNotes = false })
+    if (showMemory) {
+        MemoryDialog(vm = vm, onDismiss = { showMemory = false })
     }
     when (confirm) {
         "history" -> ConfirmDialog(
@@ -152,7 +173,7 @@ fun JarvisScreen(vm: JarvisViewModel, onVoice: () -> Unit, onAttach: () -> Unit)
             onDismiss = { confirm = null },
         )
         "notes" -> ConfirmDialog(
-            title = "Удалить все заметки?",
+            title = "Удалить заметки и предпочтения?",
             onConfirm = { vm.clearNotes(); confirm = null },
             onDismiss = { confirm = null },
         )
@@ -160,7 +181,7 @@ fun JarvisScreen(vm: JarvisViewModel, onVoice: () -> Unit, onAttach: () -> Unit)
 }
 
 @Composable
-private fun MessageBubble(message: ChatMessage) {
+private fun MessageBubble(message: ChatMessage, onClick: (ChatMessage) -> Unit) {
     val isUser = message.role == Role.USER
     val isSystem = message.role == Role.SYSTEM
     Row(
@@ -174,7 +195,7 @@ private fun MessageBubble(message: ChatMessage) {
                 isSystem -> Color.Transparent
                 else -> MaterialTheme.colorScheme.surface
             },
-            modifier = Modifier.widthIn(max = 320.dp),
+            modifier = Modifier.widthIn(max = 320.dp).clickable { onClick(message) },
         ) {
             Text(
                 message.text,
@@ -200,10 +221,10 @@ private fun SettingsDialog(
             Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                     Text("Озвучивать ответы", Modifier.weight(1f))
-                    Switch(checked = vm.speakReplies, onCheckedChange = vm::setSpeakReplies)
+                    Switch(checked = vm.speakReplies, onCheckedChange = vm::changeSpeakReplies)
                 }
                 Text("Скорость речи: ${"%.1f".format(vm.speechRate)}x")
-                Slider(value = vm.speechRate, onValueChange = vm::setSpeechRate, valueRange = 0.5f..1.5f)
+                Slider(value = vm.speechRate, onValueChange = vm::changeSpeechRate, valueRange = 0.5f..1.5f)
                 Text(
                     "Озвучивание — системный TextToSpeech. Распознавание речи использует сервис, " +
                         "установленный в системе; он может работать через интернет.",
@@ -211,7 +232,7 @@ private fun SettingsDialog(
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
                 OutlinedButton(onClick = onClearHistory) { Text("Очистить историю чата") }
-                OutlinedButton(onClick = onClearNotes) { Text("Удалить все заметки") }
+                OutlinedButton(onClick = onClearNotes) { Text("Удалить заметки и предпочтения") }
             }
         },
         confirmButton = { TextButton(onClick = onDismiss) { Text("Готово") } },
@@ -219,29 +240,39 @@ private fun SettingsDialog(
 }
 
 @Composable
-private fun NotesDialog(vm: JarvisViewModel, onDismiss: () -> Unit) {
+private fun MemoryDialog(vm: JarvisViewModel, onDismiss: () -> Unit) {
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text("Заметки") },
+        title = { Text("Память") },
         text = {
             if (vm.notes.isEmpty()) {
-                Text("Заметок пока нет. Напишите «запомни: ...», чтобы сохранить.")
+                Text("Пока пусто. Напишите «запомни: ...» или «запомни предпочтение: ...».")
             } else {
                 Column(
                     Modifier.heightIn(max = 380.dp).verticalScroll(rememberScrollState()),
                     verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    vm.notes.forEach { note ->
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Text(note.text, Modifier.weight(1f))
-                            TextButton(onClick = { vm.deleteNote(note.id) }) { Text("Удалить") }
-                        }
-                    }
+                    vm.notes.forEach { note -> MemoryRow(note, onDelete = { vm.deleteNote(note.id) }) }
                 }
             }
         },
         confirmButton = { TextButton(onClick = onDismiss) { Text("Закрыть") } },
     )
+}
+
+@Composable
+private fun MemoryRow(note: Note, onDelete: () -> Unit) {
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        Column(Modifier.weight(1f)) {
+            Text(
+                if (note.kind == NoteKind.PREFERENCE) "Предпочтение" else "Заметка",
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.primary,
+            )
+            Text(note.text)
+        }
+        TextButton(onClick = onDelete) { Text("Удалить") }
+    }
 }
 
 @Composable

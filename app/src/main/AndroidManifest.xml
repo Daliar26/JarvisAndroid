@@ -1,6 +1,14 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
 
-    <!-- Разрешения не нужны: голос и файлы работают через системные Intent и SAF. -->
+    <!-- Разрешения не нужны: голос, файлы и приложения работают через системные Intent и SAF. -->
+
+    <!-- Android 11+ показывает приложения с иконкой только при явном объявлении. -->
+    <queries>
+        <intent>
+            <action android:name="android.intent.action.MAIN" />
+            <category android:name="android.intent.category.LAUNCHER" />
+        </intent>
+    </queries>
 
     <application
         android:allowBackup="false"
