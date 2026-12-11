@@ -11,6 +11,7 @@ sealed interface Effect {
     data class OpenApp(val packageName: String, val label: String) : Effect
     data class Notify(val text: String) : Effect
     data object ExportNotes : Effect
+    data class InstallApk(val path: String) : Effect
     data object PickFile : Effect
 }
 

@@ -47,6 +47,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.unit.dp
 import com.example.jarvis.JarvisViewModel
+import com.example.jarvis.BuildConfig
 import com.example.jarvis.data.ChatMessage
 import com.example.jarvis.data.Note
 import com.example.jarvis.data.NoteKind
@@ -171,6 +172,7 @@ fun JarvisScreen(vm: JarvisViewModel, actions: ScreenActions) {
         "memory" -> MemoryDialog(vm = vm, onExport = actions.onExport, onDismiss = { dialog = "" })
         "model" -> ModelDialog(vm = vm, onImport = actions.onImportModel, onDismiss = { dialog = "" })
         "tools" -> ToolsDialog(onDismiss = { dialog = "" })
+        "update" -> UpdateDialog(vm = vm, onDismiss = { dialog = "" })
         "settings" -> SettingsDialog(
             vm = vm,
             onClearHistory = { dialog = "confirm_history" },
@@ -227,6 +229,7 @@ private fun MenuDialog(onOpen: (String) -> Unit, onDismiss: () -> Unit) {
                 OutlinedButton(onClick = { onOpen("memory") }, modifier = Modifier.fillMaxWidth()) { Text("Память") }
                 OutlinedButton(onClick = { onOpen("model") }, modifier = Modifier.fillMaxWidth()) { Text("Модели") }
                 OutlinedButton(onClick = { onOpen("tools") }, modifier = Modifier.fillMaxWidth()) { Text("Инструменты") }
+                OutlinedButton(onClick = { onOpen("update") }, modifier = Modifier.fillMaxWidth()) { Text("Обновление") }
                 OutlinedButton(onClick = { onOpen("settings") }, modifier = Modifier.fillMaxWidth()) { Text("Настройки") }
             }
         },
@@ -402,5 +405,35 @@ private fun ConfirmDialog(title: String, onConfirm: () -> Unit, onDismiss: () ->
         text = { Text("Это действие нельзя отменить.") },
         confirmButton = { TextButton(onClick = onConfirm) { Text("Удалить") } },
         dismissButton = { TextButton(onClick = onDismiss) { Text("Отмена") } },
+    )
+}
+
+@Composable
+private fun UpdateDialog(vm: JarvisViewModel, onDismiss: () -> Unit) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Обновление") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(vm.updateStatus)
+                Text(
+                    "Обновление берётся из релизов GitHub и ставится системным окном. Сеть используется только " +
+                        "после нажатия кнопки. Для проверки репозиторий должен быть публичным.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                OutlinedButton(
+                    onClick = vm::checkForUpdate,
+                    enabled = !vm.busy,
+                    modifier = Modifier.fillMaxWidth(),
+                ) { Text("Проверить обновления") }
+                Button(
+                    onClick = vm::downloadAndInstall,
+                    enabled = !vm.busy && vm.updateInfo != null,
+                    modifier = Modifier.fillMaxWidth(),
+                ) { Text("Скачать и установить") }
+            }
+        },
+        confirmButton = { TextButton(onClick = onDismiss) { Text("Закрыть") } },
     )
 }

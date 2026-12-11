@@ -37,6 +37,8 @@ import com.example.jarvis.model.modelSizeHint
 import com.example.jarvis.settings.Prefs
 import com.example.jarvis.storage.ChatStore
 import com.example.jarvis.tools.AndroidActions
+import com.example.jarvis.update.UpdateCheck
+import com.example.jarvis.update.UpdateService
 import com.example.jarvis.voice.Speaker
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -352,6 +354,56 @@ class JarvisViewModel(context: Context) : ViewModel() {
         contextSize = value.coerceIn(512, 4096)
         prefs.contextSize = contextSize
         unloadModel()
+    }
+
+    /** Состояние обновлений: текст для экрана и найденная новая версия. */
+    var updateStatus by mutableStateOf(
+        "Текущая версия: ${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE}). Проверка не выполнялась."
+    )
+        private set
+    var updateInfo by mutableStateOf<UpdateCheck.Available?>(null)
+        private set
+
+    fun checkForUpdate() {
+        if (busy) return
+        busy = true
+        viewModelScope.launch {
+            val result = withContext(Dispatchers.IO) { UpdateService.check(BuildConfig.VERSION_CODE) }
+            when (result) {
+                is UpdateCheck.Available -> {
+                    updateInfo = result
+                    updateStatus = "Доступна версия ${result.versionCode}. Текущая: ${BuildConfig.VERSION_CODE}."
+                }
+                UpdateCheck.UpToDate -> {
+                    updateInfo = null
+                    updateStatus = "У вас последняя версия (${BuildConfig.VERSION_CODE})."
+                }
+                is UpdateCheck.Failed -> {
+                    updateInfo = null
+                    updateStatus = result.reason
+                }
+            }
+            busy = false
+        }
+    }
+
+    fun downloadAndInstall() {
+        val info = updateInfo ?: return
+        if (busy) return
+        busy = true
+        updateStatus = "Скачиваю версию ${info.versionCode}…"
+        viewModelScope.launch {
+            val target = File(appContext.cacheDir, "updates/jarvis-update.apk")
+            val result = withContext(Dispatchers.IO) { UpdateService.download(info.apkUrl, target) }
+            result.fold(
+                onSuccess = { file ->
+                    updateStatus = "Скачано. Подтвердите установку системным окном."
+                    effects.send(Effect.InstallApk(file.absolutePath))
+                },
+                onFailure = { updateStatus = "Не удалось скачать обновление: ${it.message}" },
+            )
+            busy = false
+        }
     }
 
     fun stopSpeaking() = speaker.stop()

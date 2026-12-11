@@ -4,6 +4,11 @@ plugins {
     id("org.jetbrains.kotlin.plugin.compose")
 }
 
+// Постоянный ключ подписи: без него каждая сборка CI подписывается новым ключом и обновления не ставятся.
+val keystorePath: String? = System.getenv("JARVIS_KEYSTORE")?.takeIf { it.isNotBlank() }
+val buildVersionCode: Int = (project.findProperty("versionCode") as String?)?.toIntOrNull() ?: 5
+val buildVersionName: String = (project.findProperty("versionName") as String?) ?: "2.5"
+
 android {
     namespace = "com.example.jarvis"
     compileSdk = 35
@@ -13,8 +18,8 @@ android {
         applicationId = "com.example.jarvis"
         minSdk = 26
         targetSdk = 35
-        versionCode = 4
-        versionName = "2.2"
+        versionCode = buildVersionCode
+        versionName = buildVersionName
 
         ndk {
             // Современные телефоны; эмуляторы и 32-битные устройства не поддерживаются.
@@ -36,7 +41,21 @@ android {
         }
     }
 
-    buildFeatures { compose = true }
+    buildFeatures {
+        compose = true
+        buildConfig = true
+    }
+
+    signingConfigs {
+        getByName("debug") {
+            if (keystorePath != null) {
+                storeFile = file(keystorePath)
+                storePassword = System.getenv("JARVIS_KEYSTORE_PASSWORD")
+                keyAlias = System.getenv("JARVIS_KEY_ALIAS")
+                keyPassword = System.getenv("JARVIS_KEY_PASSWORD")
+            }
+        }
+    }
 
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
@@ -54,6 +73,7 @@ dependencies {
     implementation("androidx.compose.material3:material3")
     implementation("androidx.lifecycle:lifecycle-runtime-ktx:2.8.7")
     implementation("androidx.lifecycle:lifecycle-viewmodel-ktx:2.8.7")
+    implementation("androidx.core:core-ktx:1.15.0")
 
     testImplementation("junit:junit:4.13.2")
     testImplementation(kotlin("test-junit"))
