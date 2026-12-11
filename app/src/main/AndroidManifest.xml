@@ -1,6 +1,8 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
 
-    <!-- Разрешения не нужны: голос, файлы и приложения работают через системные Intent и SAF. -->
+    <!-- Голос, файлы, приложения и настройки работают через системные Intent и SAF.
+         POST_NOTIFICATIONS нужен только для уведомлений на Android 13+, запрашивается во время работы приложения. -->
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
 
     <!-- Android 11+ показывает приложения с иконкой только при явном объявлении. -->
     <queries>
