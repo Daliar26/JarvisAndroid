@@ -41,6 +41,8 @@ import com.example.jarvis.update.UpdateCheck
 import com.example.jarvis.update.UpdateService
 import com.example.jarvis.voice.Speaker
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.launch
@@ -51,6 +53,7 @@ import java.util.concurrent.Executors
 
 private const val MAX_PREVIEW_CHARS = 1500
 private const val PLACEHOLDER = "…"
+private const val GENERATION_TIMEOUT_MS = 120_000L
 private const val SYSTEM_PROMPT = "Ты — Jarvis, локальный помощник на телефоне. Отвечай по-русски, коротко и по делу."
 
 class JarvisViewModel(context: Context) : ViewModel() {
@@ -73,6 +76,11 @@ class JarvisViewModel(context: Context) : ViewModel() {
         private set
     var generating by mutableStateOf(false)
         private set
+    /** Сколько секунд идёт текущий ответ модели (включая обработку запроса). */
+    var generationSeconds by mutableStateOf(0)
+        private set
+    private var stopRequested = false
+    private var timedOut = false
     var speaking by mutableStateOf(false)
         private set
     var voiceStatus by mutableStateOf<String?>(null)
@@ -163,10 +171,15 @@ class JarvisViewModel(context: Context) : ViewModel() {
     private fun answerWithModel(text: String, context: EngineContext) {
         busy = true
         generating = true
+        stopRequested = false
+        timedOut = false
+        generationSeconds = 0
         val placeholderId = nextId()
         messages.add(ChatMessage(placeholderId, Role.ASSISTANT, PLACEHOLDER, System.currentTimeMillis()))
         viewModelScope.launch {
             var reason: Int? = null
+            var ticker: Job? = null
+            var watchdog: Job? = null
             try {
                 ensureModelLoaded()
                 val prompt = ChatPrompt.build(
@@ -181,8 +194,25 @@ class JarvisViewModel(context: Context) : ViewModel() {
                     topP = 0.9f,
                     seed = (System.nanoTime() and 0x7fffffffL).toInt(),
                 )
-                reason = llm.generate(prompt, params) { chunk ->
-                    viewModelScope.launch(Dispatchers.Main) { appendToMessage(placeholderId, chunk) }
+                // Счётчик секунд виден в шапке; через таймаут генерация останавливается сама.
+                ticker = viewModelScope.launch {
+                    while (true) {
+                        delay(1000)
+                        generationSeconds++
+                    }
+                }
+                watchdog = viewModelScope.launch {
+                    delay(GENERATION_TIMEOUT_MS)
+                    timedOut = true
+                    llm.cancel()
+                }
+                // Стоп, нажатый во время загрузки, не должен запустить генерацию.
+                reason = if (stopRequested) {
+                    LlamaNative.REASON_CANCELLED
+                } else {
+                    llm.generate(prompt, params) { chunk ->
+                        viewModelScope.launch(Dispatchers.Main) { appendToMessage(placeholderId, chunk) }
+                    }
                 }
             } catch (e: CancellationException) {
                 throw e
@@ -191,6 +221,8 @@ class JarvisViewModel(context: Context) : ViewModel() {
                 setMessageText(placeholderId, "Не удалось получить ответ модели: $message")
                 modelStatus = "ошибка: $message"
             } finally {
+                ticker?.cancel()
+                watchdog?.cancel()
                 finishMessage(placeholderId, reason)
                 generating = false
                 busy = false
@@ -239,6 +271,7 @@ class JarvisViewModel(context: Context) : ViewModel() {
     }
 
     fun stopGeneration() {
+        stopRequested = true
         llm.cancel()
     }
 
@@ -468,8 +501,13 @@ class JarvisViewModel(context: Context) : ViewModel() {
         val i = messages.indexOfFirst { it.id == id }
         if (i < 0) return
         val old = messages[i]
+        val seconds = GENERATION_TIMEOUT_MS / 1000
         val text = when {
+            old.text == PLACEHOLDER && timedOut ->
+                "Модель не успела ответить за $seconds с. Задайте вопрос короче или уменьшите длину ответа в настройках."
+            old.text == PLACEHOLDER && reason == LlamaNative.REASON_CANCELLED -> "[остановлено]"
             old.text == PLACEHOLDER -> "(пустой ответ)"
+            timedOut -> old.text + " [остановлено по времени]"
             reason == LlamaNative.REASON_CANCELLED -> old.text + " [остановлено]"
             else -> old.text
         }
