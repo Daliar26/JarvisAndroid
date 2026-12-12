@@ -37,6 +37,8 @@ import com.example.jarvis.model.modelSizeHint
 import com.example.jarvis.settings.Prefs
 import com.example.jarvis.storage.ChatStore
 import com.example.jarvis.tools.AndroidActions
+import com.example.jarvis.update.UpdateCheck
+import com.example.jarvis.update.UpdateService
 import com.example.jarvis.voice.Speaker
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -61,7 +63,9 @@ class JarvisViewModel(context: Context) : ViewModel() {
     /** Один поток записи: порядок сохранений сохраняется, поздний снимок не перезаписывается ранним. */
     private val writer = Executors.newSingleThreadExecutor()
 
-    val engineName: String = engine.name
+    /** Название режима для шапки: встроенные команды или модель с её состоянием. */
+    val engineName: String
+        get() = if (prefs.modelFileName != null) "Модель: $modelStatus" else engine.name
     val messages = mutableStateListOf<ChatMessage>()
     /** Память: заметки и предпочтения (вид задаётся полем kind). */
     val notes = mutableStateListOf<Note>()
@@ -144,11 +148,14 @@ class JarvisViewModel(context: Context) : ViewModel() {
             } catch (e: Exception) {
                 Reply("Ошибка движка: ${e.message ?: e.javaClass.simpleName}")
             }
-            reply.noteToSave?.let { addNote(it) }
-            addMessage(Role.ASSISTANT, reply.text)
-            reply.effect?.let { effects.send(it) }
-            if (speakReplies) speaker.speak(reply.text, speechRate)
-            busy = false
+            try {
+                reply.noteToSave?.let { addNote(it) }
+                addMessage(Role.ASSISTANT, reply.text)
+                reply.effect?.let { effects.send(it) }
+                if (speakReplies) speaker.speak(reply.text, speechRate)
+            } finally {
+                busy = false
+            }
         }
     }
 
@@ -179,15 +186,16 @@ class JarvisViewModel(context: Context) : ViewModel() {
                 }
             } catch (e: CancellationException) {
                 throw e
-            } catch (e: Exception) {
+            } catch (e: Throwable) {
                 val message = e.message ?: e.javaClass.simpleName
                 setMessageText(placeholderId, "Не удалось получить ответ модели: $message")
                 modelStatus = "ошибка: $message"
+            } finally {
+                finishMessage(placeholderId, reason)
+                generating = false
+                busy = false
+                persistMessages()
             }
-            finishMessage(placeholderId, reason)
-            generating = false
-            busy = false
-            persistMessages()
         }
     }
 
@@ -216,10 +224,11 @@ class JarvisViewModel(context: Context) : ViewModel() {
                 ensureModelLoaded()
             } catch (e: CancellationException) {
                 throw e
-            } catch (e: Exception) {
+            } catch (e: Throwable) {
                 modelStatus = "ошибка: ${e.message ?: e.javaClass.simpleName}"
+            } finally {
+                busy = false
             }
-            busy = false
         }
     }
 
@@ -231,6 +240,12 @@ class JarvisViewModel(context: Context) : ViewModel() {
 
     fun stopGeneration() {
         llm.cancel()
+    }
+
+    /** Сбрасывает зависший флаг занятости. Идущую генерацию сначала останавливает. */
+    fun resetBusy() {
+        if (generating) llm.cancel()
+        busy = false
     }
 
     fun importFile(uri: Uri) {
@@ -341,6 +356,56 @@ class JarvisViewModel(context: Context) : ViewModel() {
         contextSize = value.coerceIn(512, 4096)
         prefs.contextSize = contextSize
         unloadModel()
+    }
+
+    /** Состояние обновлений: текст для экрана и найденная новая версия. */
+    var updateStatus by mutableStateOf(
+        "Текущая версия: ${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE}). Проверка не выполнялась."
+    )
+        private set
+    var updateInfo by mutableStateOf<UpdateCheck.Available?>(null)
+        private set
+
+    fun checkForUpdate() {
+        if (busy) return
+        busy = true
+        viewModelScope.launch {
+            val result = withContext(Dispatchers.IO) { UpdateService.check(BuildConfig.VERSION_CODE) }
+            when (result) {
+                is UpdateCheck.Available -> {
+                    updateInfo = result
+                    updateStatus = "Доступна версия ${result.versionCode}. Текущая: ${BuildConfig.VERSION_CODE}."
+                }
+                UpdateCheck.UpToDate -> {
+                    updateInfo = null
+                    updateStatus = "У вас последняя версия (${BuildConfig.VERSION_CODE})."
+                }
+                is UpdateCheck.Failed -> {
+                    updateInfo = null
+                    updateStatus = result.reason
+                }
+            }
+            busy = false
+        }
+    }
+
+    fun downloadAndInstall() {
+        val info = updateInfo ?: return
+        if (busy) return
+        busy = true
+        updateStatus = "Скачиваю версию ${info.versionCode}…"
+        viewModelScope.launch {
+            val target = File(appContext.cacheDir, "updates/jarvis-update.apk")
+            val result = withContext(Dispatchers.IO) { UpdateService.download(info.apkUrl, target) }
+            result.fold(
+                onSuccess = { file ->
+                    updateStatus = "Скачано. Подтвердите установку системным окном."
+                    effects.send(Effect.InstallApk(file.absolutePath))
+                },
+                onFailure = { updateStatus = "Не удалось скачать обновление: ${it.message}" },
+            )
+            busy = false
+        }
     }
 
     fun stopSpeaking() = speaker.stop()

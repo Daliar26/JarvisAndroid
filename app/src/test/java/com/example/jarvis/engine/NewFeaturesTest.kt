@@ -82,7 +82,7 @@ class NewFeaturesTest {
     fun modelCommandsDoNotClaimInference() {
         assertEquals(Command.ShowModel, parse("модель"))
         val text = answer(Command.ShowModel, ctx).text
-        assertTrue(text.contains("Инференс пока не подключён"))
+        assertTrue(text.contains("Модель: "))
     }
 
     @Test

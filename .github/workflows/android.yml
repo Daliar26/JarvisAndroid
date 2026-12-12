@@ -6,11 +6,15 @@ on:
   workflow_dispatch:
 
 permissions:
-  contents: read
+  contents: write
 
 jobs:
   build:
     runs-on: ubuntu-latest
+    env:
+      JARVIS_KEYSTORE_PASSWORD: ${{ secrets.JARVIS_KEYSTORE_PASSWORD }}
+      JARVIS_KEY_ALIAS: ${{ secrets.JARVIS_KEY_ALIAS }}
+      JARVIS_KEY_PASSWORD: ${{ secrets.JARVIS_KEY_PASSWORD }}
 
     steps:
       - name: Checkout
@@ -36,13 +40,25 @@ jobs:
       - name: Gradle
         uses: gradle/actions/setup-gradle@v4
 
+      - name: Signing key
+        env:
+          KEYSTORE_B64: ${{ secrets.JARVIS_KEYSTORE_B64 }}
+        run: |
+          if [ -n "$KEYSTORE_B64" ]; then
+            echo "$KEYSTORE_B64" | base64 -d > "$RUNNER_TEMP/jarvis.jks"
+            echo "JARVIS_KEYSTORE=$RUNNER_TEMP/jarvis.jks" >> "$GITHUB_ENV"
+            echo "Подпись: постоянный ключ из секретов"
+          else
+            echo "Подпись: временный ключ CI. Обновления внутри приложения работать не будут."
+          fi
+
       - name: Unit tests
         run: |
           chmod +x ./gradlew
           ./gradlew --no-daemon :app:testDebugUnitTest
 
       - name: Build APK
-        run: ./gradlew --no-daemon :app:assembleDebug
+        run: ./gradlew --no-daemon :app:assembleDebug -PversionCode=${{ github.run_number }} -PversionName=2.5
 
       - name: Upload APK
         uses: actions/upload-artifact@v4
@@ -50,3 +66,20 @@ jobs:
           name: Jarvis-debug-apk
           path: app/build/outputs/apk/debug/app-debug.apk
           if-no-files-found: error
+
+      - name: Publish release for in-app updates
+        if: github.event_name == 'push'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if [ -z "$JARVIS_KEYSTORE" ]; then
+            echo "Релиз не публикуется: APK подписан временным ключом, установить его поверх уже установленного нельзя."
+            exit 0
+          fi
+          TAG="v${{ github.run_number }}"
+          APK="Jarvis-$TAG.apk"
+          cp app/build/outputs/apk/debug/app-debug.apk "$APK"
+          gh release create "$TAG" "$APK" \
+            --title "Jarvis $TAG" \
+            --notes "Сборка из коммита ${{ github.sha }}" \
+            --target "${{ github.sha }}"

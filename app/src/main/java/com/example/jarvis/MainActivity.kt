@@ -5,7 +5,9 @@ import android.content.ActivityNotFoundException
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.os.Build
+import android.net.Uri
 import android.os.Bundle
+import android.provider.Settings
 import android.speech.RecognizerIntent
 import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
@@ -14,6 +16,8 @@ import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.viewModels
 import androidx.compose.runtime.LaunchedEffect
+import androidx.core.content.FileProvider
+import java.io.File
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import com.example.jarvis.engine.Effect
@@ -114,6 +118,28 @@ class MainActivity : ComponentActivity() {
             is Effect.Notify -> showNotification(effect.text)
             Effect.ExportNotes -> prepareExport()
             Effect.PickFile -> pickFile()
+            is Effect.InstallApk -> installUpdate(File(effect.path))
+        }
+    }
+
+    /** Установка скачанного APK. Сначала проверяется разрешение «установка из этого приложения». */
+    private fun installUpdate(apk: File) {
+        if (Build.VERSION.SDK_INT >= 26 && !packageManager.canRequestPackageInstalls()) {
+            vm.addSystemNote(
+                "Разрешите установку из этого приложения в открывшихся настройках, " +
+                    "затем нажмите «Скачать и установить» ещё раз."
+            )
+            startActivity(Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES).setData(Uri.parse("package:$packageName")))
+            return
+        }
+        val uri = FileProvider.getUriForFile(this, "$packageName.fileprovider", apk)
+        val intent = Intent(Intent.ACTION_VIEW)
+            .setDataAndType(uri, "application/vnd.android.package-archive")
+            .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        try {
+            startActivity(intent)
+        } catch (e: ActivityNotFoundException) {
+            vm.addSystemNote("Не найдено приложение для установки APK.")
         }
     }
 
