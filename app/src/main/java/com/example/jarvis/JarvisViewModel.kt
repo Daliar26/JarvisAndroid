@@ -42,7 +42,9 @@ import com.example.jarvis.update.UpdateService
 import com.example.jarvis.voice.Speaker
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.async
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.launch
@@ -54,6 +56,8 @@ import java.util.concurrent.Executors
 private const val MAX_PREVIEW_CHARS = 1500
 private const val PLACEHOLDER = "…"
 private const val GENERATION_TIMEOUT_MS = 120_000L
+/** Сколько ждать ответа после сигнала остановки, прежде чем признать модель зависшей. */
+private const val GIVE_UP_MS = 15_000L
 private const val SYSTEM_PROMPT = "Ты — Jarvis, локальный помощник на телефоне. Отвечай по-русски, коротко и по делу."
 
 class JarvisViewModel(context: Context) : ViewModel() {
@@ -81,6 +85,8 @@ class JarvisViewModel(context: Context) : ViewModel() {
         private set
     private var stopRequested = false
     private var timedOut = false
+    /** Native-вызов не вернулся даже после остановки: выгружать или заново загружать модель нельзя. */
+    private var nativeStuck = false
     var speaking by mutableStateOf(false)
         private set
     var voiceStatus by mutableStateOf<String?>(null)
@@ -201,17 +207,24 @@ class JarvisViewModel(context: Context) : ViewModel() {
                         generationSeconds++
                     }
                 }
-                watchdog = viewModelScope.launch {
-                    delay(GENERATION_TIMEOUT_MS)
-                    timedOut = true
-                    llm.cancel()
-                }
                 // Стоп, нажатый во время загрузки, не должен запустить генерацию.
-                reason = if (stopRequested) {
-                    LlamaNative.REASON_CANCELLED
+                if (stopRequested) {
+                    reason = LlamaNative.REASON_CANCELLED
                 } else {
-                    llm.generate(prompt, params) { chunk ->
-                        viewModelScope.launch(Dispatchers.Main) { appendToMessage(placeholderId, chunk) }
+                    // Генерация идёт в отдельной задаче: если native-вызов зависнет, интерфейс всё равно освободится.
+                    val work = viewModelScope.async(Dispatchers.Default) {
+                        llm.generate(prompt, params) { chunk ->
+                            viewModelScope.launch(Dispatchers.Main) { appendToMessage(placeholderId, chunk) }
+                        }
+                    }
+                    watchdog = viewModelScope.launch {
+                        delay(GENERATION_TIMEOUT_MS)
+                        timedOut = true
+                        llm.cancel()
+                    }
+                    reason = withTimeoutOrNull(GENERATION_TIMEOUT_MS + GIVE_UP_MS) { work.await() }
+                    if (reason == null) {
+                        nativeStuck = true
                     }
                 }
             } catch (e: CancellationException) {
@@ -233,6 +246,7 @@ class JarvisViewModel(context: Context) : ViewModel() {
 
     /** Загружает модель, если она ещё не в памяти. Проверяет свободную RAM до загрузки. */
     private suspend fun ensureModelLoaded() {
+        if (nativeStuck) error("модель перестала отвечать, перезапустите приложение")
         if (llm.isLoaded) return
         val name = prefs.modelFileName ?: error("модель не импортирована")
         val file = File(modelDir, name)
@@ -265,7 +279,7 @@ class JarvisViewModel(context: Context) : ViewModel() {
     }
 
     fun unloadModel() {
-        if (generating) return
+        if (generating || nativeStuck) return
         llm.close()
         modelStatus = "не загружена"
     }
@@ -503,6 +517,8 @@ class JarvisViewModel(context: Context) : ViewModel() {
         val old = messages[i]
         val seconds = GENERATION_TIMEOUT_MS / 1000
         val text = when {
+            old.text == PLACEHOLDER && nativeStuck ->
+                "Модель перестала отвечать и не реагирует на стоп. Перезапустите приложение."
             old.text == PLACEHOLDER && timedOut ->
                 "Модель не успела ответить за $seconds с. Задайте вопрос короче или уменьшите длину ответа в настройках."
             old.text == PLACEHOLDER && reason == LlamaNative.REASON_CANCELLED -> "[остановлено]"
@@ -543,7 +559,7 @@ class JarvisViewModel(context: Context) : ViewModel() {
 
     override fun onCleared() {
         llm.cancel()
-        llm.close()
+        if (!nativeStuck) llm.close()
         speaker.shutdown()
         writer.shutdown()
         effects.close()
