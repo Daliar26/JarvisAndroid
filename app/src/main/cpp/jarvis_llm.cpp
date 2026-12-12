@@ -183,10 +183,18 @@ Java_com_example_jarvis_llm_LlamaNative_generate(JNIEnv* env, jobject /*thiz*/, 
 
     // Каждый запрос обрабатывается заново: KV-кэш очищается, история передаётся в промпте.
     llama_memory_clear(llama_get_memory(s->ctx), true);
-    llama_batch batch = llama_batch_get_one(tokens.data(), n_tokens);
-    if (llama_decode(s->ctx, batch) != 0) {
-        throw_state(env, "ошибка обработки запроса");
-        return -1;
+    // Промпт обрабатывается порциями: между ними проверяется отмена, иначе долгий промпт нельзя остановить.
+    constexpr int32_t kPromptChunk = 128;
+    for (int32_t pos = 0; pos < n_tokens; pos += kPromptChunk) {
+        if (s->cancel.load()) {
+            return kReasonCancelled;
+        }
+        const int32_t count = std::min(kPromptChunk, n_tokens - pos);
+        llama_batch chunk = llama_batch_get_one(tokens.data() + pos, count);
+        if (llama_decode(s->ctx, chunk) != 0) {
+            throw_state(env, "ошибка обработки запроса");
+            return -1;
+        }
     }
 
     llama_sampler* sampler = llama_sampler_chain_init(llama_sampler_chain_default_params());

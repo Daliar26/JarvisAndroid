@@ -33,14 +33,14 @@ class Prefs(context: Context) {
 
     /** Максимум новых токенов в ответе. */
     var maxTokens: Int
-        get() = prefs.getInt(KEY_MAX_TOKENS, 256)
+        get() = prefs.getInt(KEY_MAX_TOKENS, 192)
         set(value) {
             prefs.edit().putInt(KEY_MAX_TOKENS, value.coerceIn(32, 1024)).apply()
         }
 
     /** Размер контекста в токенах: история и ответ должны в него помещаться. */
     var contextSize: Int
-        get() = prefs.getInt(KEY_CONTEXT, 2048)
+        get() = prefs.getInt(KEY_CONTEXT, 1024)
         set(value) {
             prefs.edit().putInt(KEY_CONTEXT, value.coerceIn(512, 4096)).apply()
         }
