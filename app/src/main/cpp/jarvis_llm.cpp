@@ -95,7 +95,8 @@ Java_com_example_jarvis_llm_LlamaNative_load(JNIEnv* env, jobject /*thiz*/, jstr
 
     llama_model_params mparams = llama_model_default_params();
     mparams.n_gpu_layers = 0;  // только CPU
-    mparams.use_mmap = true;
+    // Веса в обычной памяти, а не через mmap: иначе при нехватке RAM страницы выгружаются и читаются заново.
+    mparams.use_mmap = false;
     llama_model* model = llama_model_load_from_file(path, mparams);
     env->ReleaseStringUTFChars(jpath, path);
     if (model == nullptr) {
