@@ -55,7 +55,7 @@ import java.util.concurrent.Executors
 
 private const val MAX_PREVIEW_CHARS = 1500
 private const val PLACEHOLDER = "…"
-private const val GENERATION_TIMEOUT_MS = 120_000L
+private const val GENERATION_TIMEOUT_MS = 240_000L
 /** Сколько ждать ответа после сигнала остановки, прежде чем признать модель зависшей. */
 private const val GIVE_UP_MS = 15_000L
 private const val SYSTEM_PROMPT = "Ты — Jarvis, локальный помощник на телефоне. Отвечай по-русски, коротко и по делу."

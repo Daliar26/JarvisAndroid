@@ -65,6 +65,18 @@ size_t utf8_complete_prefix(const std::string& s) {
     return n;
 }
 
+// Сколько байт можно отдать сейчас: не больше size-holdback и не посреди UTF-8 символа.
+size_t safe_emit_length(const std::string& pending, size_t holdback) {
+    size_t limit = pending.size() > holdback ? pending.size() - holdback : 0;
+    limit = std::min(limit, utf8_complete_prefix(pending));
+    // Граница должна стоять перед начальным байтом символа, а не внутри него.
+    while (limit > 0 && limit < pending.size() &&
+           (static_cast<unsigned char>(pending[limit]) & 0xC0) == 0x80) {
+        --limit;
+    }
+    return limit;
+}
+
 // Строка Java из UTF-8 байт. NewStringUTF не подходит для 4-байтных символов (эмодзи).
 jstring make_utf8_jstring(JNIEnv* env, const std::string& bytes) {
     jclass str_cls = env->FindClass("java/lang/String");
@@ -268,8 +280,7 @@ Java_com_example_jarvis_llm_LlamaNative_generate(JNIEnv* env, jobject /*thiz*/, 
             break;
         }
 
-        const size_t safe = std::min(pending.size() > holdback ? pending.size() - holdback : 0,
-                                     utf8_complete_prefix(pending));
+        const size_t safe = safe_emit_length(pending, holdback);
         if (safe > 0) {
             const bool keep_going = emit(pending.substr(0, safe));
             pending.erase(0, safe);
