@@ -3,6 +3,11 @@ project(jarvis_llm LANGUAGES C CXX)
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
+# Отладочная сборка APK (assembleDebug) передаёт CMAKE_BUILD_TYPE=Debug, а без оптимизации llama.cpp работает в разы медленнее.
+set(CMAKE_BUILD_TYPE Release CACHE STRING "Build type" FORCE)
+set(CMAKE_C_FLAGS_RELEASE "-O3 -DNDEBUG")
+set(CMAKE_CXX_FLAGS_RELEASE "-O3 -DNDEBUG")
+
 # Статические библиотеки llama.cpp линкуются в общий .so: нужен -fPIC (обязательно и для Android).
 set(CMAKE_POSITION_INDEPENDENT_CODE ON)
 
