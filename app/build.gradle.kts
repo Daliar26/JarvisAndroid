@@ -28,8 +28,12 @@ android {
 
         externalNativeBuild {
             cmake {
-                cppFlags += "-std=c++17"
-                arguments += listOf("-DANDROID_STL=c++_static", "-DANDROID_PLATFORM=android-26")
+                cppFlags += listOf("-std=c++17", "-O3")
+                arguments += listOf(
+                    "-DANDROID_STL=c++_static",
+                    "-DANDROID_PLATFORM=android-26",
+                    "-DCMAKE_BUILD_TYPE=Release",
+                )
             }
         }
     }
